@@ -34,13 +34,13 @@ export type EngineeringDomainId =
 
 export type WorkflowStage = "define" | "airframe" | "systems" | "integrate" | "verify" | "simulate";
 
-export const workflowStages: Array<{ id: WorkflowStage; label: string; title: string; hint: string; description: string }> = [
-  { id: "define", label: "Define mission", title: "Define the mission", hint: "Map the goal and constraints", description: "Turn the intended outcome into measurable operating requirements." },
-  { id: "airframe", label: "Choose airframe", title: "Choose the airframe", hint: "Select platform and size", description: "Match the vehicle family and geometry to the mission." },
-  { id: "systems", label: "Add systems", title: "Add mission systems", hint: "Pick required components", description: "Load the electrical, wiring, mechanical, avionics, payload, and safety baseline." },
-  { id: "integrate", label: "Integrate systems", title: "Integrate systems", hint: "Connect and validate all domains", description: "Bring every engineering domain together and validate interfaces." },
-  { id: "verify", label: "Verify design", title: "Verify the design", hint: "Run checks and review", description: "Resolve errors and record multidisciplinary verification evidence." },
-  { id: "simulate", label: "Run simulation", title: "Build and simulate", hint: "Test performance and behavior", description: "Build ArduPilot firmware and exercise the mission in SITL." }
+export const workflowStages: Array<{ id: WorkflowStage; label: string; short: string; title: string; hint: string; description: string }> = [
+  { id: "define", label: "Define mission", short: "Mission", title: "Define the mission", hint: "Map the goal and constraints", description: "Turn the intended outcome into measurable operating requirements." },
+  { id: "airframe", label: "Choose airframe", short: "Airframe", title: "Choose the airframe", hint: "Select platform and size", description: "Match the vehicle family and geometry to the mission." },
+  { id: "systems", label: "Add systems", short: "Systems", title: "Add mission systems", hint: "Pick required components", description: "Load the electrical, wiring, mechanical, avionics, payload, and safety baseline." },
+  { id: "integrate", label: "Integrate systems", short: "Integrate", title: "Integrate systems", hint: "Connect and validate all domains", description: "Bring every engineering domain together and validate interfaces." },
+  { id: "verify", label: "Verify design", short: "Verify", title: "Verify the design", hint: "Run checks and review", description: "Resolve errors and record multidisciplinary verification evidence." },
+  { id: "simulate", label: "Run simulation", short: "Simulate", title: "Build and simulate", hint: "Test performance and behavior", description: "Build ArduPilot firmware and exercise the mission in SITL." }
 ];
 
 export interface EngineeringCheckView {
@@ -120,17 +120,20 @@ export function LabHeader({
         <small className="lab-mobile-stage">Stage {stageIndex + 1}/{workflowStages.length} · {activeStage.title}</small>
       </label>
 
-      <div className="lab-stage-title" aria-label="Current workflow stage">
-        <div className="lab-stage-count">
-          <small>Stage {stageIndex + 1} of {workflowStages.length}</small>
-          <div className="lab-stage-progress" aria-hidden="true">
-            {workflowStages.map((step, index) => (
-              <span key={step.id} className={index < stageIndex ? "complete" : index === stageIndex ? "active" : ""} />
-            ))}
-          </div>
-        </div>
-        <strong>{activeStage.title}</strong>
-        <span>{activeStage.description}</span>
+      <div className="lab-stage-title" aria-label={`Workflow stage ${stageIndex + 1} of ${workflowStages.length}: ${activeStage.title}`}>
+        <ol className="lab-stage-stepper">
+          {workflowStages.map((step, index) => (
+            <li
+              key={step.id}
+              className={index < stageIndex ? "complete" : index === stageIndex ? "active" : ""}
+              aria-current={index === stageIndex ? "step" : undefined}
+              title={step.title}
+            >
+              <span className="lab-stage-number" aria-hidden="true">{index < stageIndex ? <Check size={11} strokeWidth={3} /> : index + 1}</span>
+              <span className="lab-stage-label">{step.short}</span>
+            </li>
+          ))}
+        </ol>
       </div>
 
       <div className="lab-header-actions">
@@ -218,14 +221,14 @@ export function DomainStrip({ domains, activeDomain, onChange }: DomainStripProp
           <button
             key={domain.id}
             type="button"
-            className={activeDomain === domain.id ? "active" : ""}
+            className={[activeDomain === domain.id ? "active" : "", hasIssue ? "has-issue" : domain.completed === domain.total ? "is-complete" : ""].filter(Boolean).join(" ")}
             onClick={() => onChange(domain.id)}
             aria-current={activeDomain === domain.id ? "page" : undefined}
           >
             <Icon size={17} aria-hidden="true" />
             <span>
               <strong>{domain.shortLabel ?? domain.label}</strong>
-              <small>{domain.completed}/{domain.total} checks{hasIssue ? <span className="domain-action-badge">{actionCount} {actionCount === 1 ? "action" : "actions"}</span> : null}</small>
+              <small>{domain.completed}/{domain.total}<span className="domain-check-word"> checks</span>{hasIssue ? <span className="domain-action-badge">{actionCount} {actionCount === 1 ? "action" : "actions"}</span> : null}</small>
             </span>
             {hasIssue ? <Circle className="domain-attention" size={8} fill="currentColor" aria-hidden="true" /> : null}
           </button>
@@ -259,12 +262,12 @@ export function DomainReviewPanel({ domain, onShowAffected, onRunCheck, onAutoFi
           <small>Domain review</small>
           <h2>{domain.label} check</h2>
         </div>
-        <button type="button" onClick={onOpenTools}>Workspace tools</button>
+        <button type="button" onClick={onOpenTools} aria-controls="workspace-inspector">Inspect components</button>
       </div>
       <div className="domain-progress">
         <div className="domain-progress-summary">
           <strong>{domain.completed}<span> / {domain.total} checks complete</span></strong>
-          <small>{remainingChecks} {remainingChecks === 1 ? "check" : "checks"} remaining</small>
+          <small className={remainingChecks ? "pending" : "complete"}>{remainingChecks} {remainingChecks === 1 ? "check" : "checks"} remaining</small>
         </div>
         <progress value={domain.completed} max={Math.max(1, domain.total)} aria-label={`${domain.label} completion`}>
           {domain.completed} of {domain.total} checks complete
@@ -276,7 +279,7 @@ export function DomainReviewPanel({ domain, onShowAffected, onRunCheck, onAutoFi
       </section>
       <section className="domain-checks">
         <h3>Acceptance checks <span className="domain-check-count" aria-hidden="true">{passedChecks}/{domain.checks.length}</span></h3>
-        <p className="scenario-note">Results update automatically as you edit. Review any remaining issue to find its location and available repairs.</p>
+        <p className="scenario-note">Checks update as you edit. Review an issue to locate it and see available repairs.</p>
         {orderedChecks.map((check) => (
           <article key={check.id} data-check-id={check.id} className={check.passed ? "passed" : `issue ${check.severity ?? "warning"}`}>
             {check.passed ? <CheckCircle2 size={18} /> : <XCircle size={18} />}
@@ -294,18 +297,17 @@ export function DomainReviewPanel({ domain, onShowAffected, onRunCheck, onAutoFi
         <p>Domain checks catch interface failures before they become damaged hardware, unstable flight behavior, or an unsafe field test.</p>
       </details>
       <section className="domain-next-action">
-        <h3>Next action</h3>
-        <p>{issue ? "Choose an issue to inspect or repair. Corrected issues clear automatically." : "This domain is ready. Continue to the next incomplete discipline."}</p>
-        <button className="domain-auto-fix" type="button" onClick={onAutoFix} disabled={autoFixCount === 0}>
-          <Zap size={16} aria-hidden="true" />
-          {autoFixCount > 0 ? `Auto-fix ${autoFixCount} safe connection${autoFixCount === 1 ? "" : "s"}` : "No safe auto-fixes available"}
-        </button>
-          <small className="domain-auto-fix-note">This panel repairs compatible missing wires. Open a failed check for contextual repairs such as a rated harness baseline; review component and rating choices before flight use.</small>
+        {!issue ? <p>This domain is ready. Continue to the next incomplete discipline.</p> : null}
         {issue ? (
-          <button className="domain-secondary-action" type="button" onClick={() => onShowAffected(issue)}>
-            Review next issue
+          <button className="domain-review-next" type="button" onClick={() => onShowAffected(issue)}>
+            <Wrench size={16} aria-hidden="true" />Review next issue
           </button>
         ) : null}
+        {autoFixCount > 0 ? <button className="domain-auto-fix" type="button" onClick={onAutoFix}>
+          <Zap size={16} aria-hidden="true" />
+          {`Auto-fix ${autoFixCount} safe connection${autoFixCount === 1 ? "" : "s"}`}
+        </button> : null}
+        {autoFixCount > 0 ? <small className="domain-auto-fix-note">Adds compatible missing wires. Review component and rating choices before hardware use.</small> : null}
         <button className="domain-primary-action" type="button" onClick={onRunCheck}>
           <CheckCircle2 size={17} aria-hidden="true" />
           Re-run {domain.shortLabel ?? domain.label} check

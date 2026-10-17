@@ -8,7 +8,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$MinimumNodeMajor = 18
+$MinimumNodeMajor = 22
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 function Write-Step {
@@ -113,6 +113,7 @@ function Assert-AppPortsAvailable {
       throw "TCP port $port is already occupied. Exit the existing lab through Ports & setup, close the owning application, or choose another PORT/CLIENT_PORT. No existing process was terminated."
     }
   }
+  return $runtimePorts
 }
 
 Push-Location $ProjectRoot
@@ -128,9 +129,9 @@ try {
   }
 
   Write-Step "Starting ArduPilot UAV Lab"
-  Assert-AppPortsAvailable
+  $appPorts = Assert-AppPortsAvailable
   if ($SkipBrowser) {
-    Write-Host "Open http://127.0.0.1:5173 after the server starts."
+    Write-Host "Open $($appPorts.clientUrl) after the server starts."
   } else {
     Write-Host "Opening the fullscreen ArduPilot UAV Lab browser app."
     Write-Host "Move the cursor to the upper-right edge to reveal Minimize and Close."

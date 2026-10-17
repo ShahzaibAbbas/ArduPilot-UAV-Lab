@@ -9,6 +9,7 @@ import {
   Handle,
   MarkerType,
   MiniMap,
+  Panel,
   Position,
   ReactFlow,
   reconnectEdge,
@@ -26,6 +27,9 @@ import { IssueReviewDialog, ValidationIssueList, type ReviewIssue, type IssueAut
 import { autoWireSuggestions } from "./domain/autoWire";
 import { MAX_MISSION_FILE_BYTES, missionDistanceKm, parseMissionText } from "../server/missionFiles.js";
 import { batteryMetrics } from "../server/batteryModel.js";
+import { GeofenceSettings } from "./components/GeofenceSettings";
+import { SurveyPlannerPanel } from "./components/SurveyPlannerPanel";
+import { surveyPlanWithDefaults, type SurveyPlanResult } from "./domain/surveyPlanner";
 import {
   Anchor,
   AlertTriangle,
@@ -97,7 +101,7 @@ import {
 } from "./domain/componentCatalog";
 import { createStarterDesign } from "./domain/starterDesign";
 import { productTemplates } from "./domain/productTemplates";
-import { componentCompatibilityMessage, expectedMotorCount, validateDesign } from "./domain/validators";
+import { componentConnectionMessage, expectedMotorCount, validateDesign } from "./domain/validators";
 import { airframeLabel, airframeOption, airframeOptions, airframesForVehicle, normalizeAirframeValue, rotorCountForFrame, vehicleForAirframe } from "./domain/airframes";
 import { createMissionDesign, type NewMissionDraft } from "./domain/missionTemplates";
 import { assessEngineeringDomains, summarizeEngineeringAssessments } from "./domain/engineeringDomains";
@@ -216,15 +220,15 @@ const NODE_PLACEMENT_GAP = 34;
 const NODE_PORT_TOP = 96;
 const SIGNAL_KINDS: SignalKind[] = ["power", "pwm", "uart", "i2c", "can", "analog", "gpio", "video", "mount", "telemetry"];
 const signalColors: Record<SignalKind, string> = {
-  power: "#c56b21",
-  pwm: "#2d6cdf",
-  uart: "#138a83",
-  i2c: "#258a47",
-  can: "#475569",
-  analog: "#7d5fb2",
-  gpio: "#84cc16",
-  video: "#bd3d78",
-  mount: "#6b7280",
+  power: "#e11d48",
+  pwm: "#d97706",
+  uart: "#0891b2",
+  i2c: "#059669",
+  can: "#4f46e5",
+  analog: "#7c3aed",
+  gpio: "#65a30d",
+  video: "#db2777",
+  mount: "#64748b",
   telemetry: "#0f766e"
 };
 
@@ -254,7 +258,7 @@ interface WorkspaceHistoryEntry {
 }
 
 type SaveTextResult = "saved" | "downloaded" | "cancelled";
-type ImportedMission = { text: string; name: string; itemCount: number; distanceKm: number | null };
+type ImportedMission = { text: string; name: string; itemCount: number; distanceKm: number | null; source?: "file" | "survey" };
 
 type NativeFileWritable = {
   write: (data: Blob) => Promise<void>;
@@ -548,7 +552,7 @@ function ComponentNode({ data, selected }: NodeProps<DesignNode>) {
   const minHeight = Math.max(NODE_CARD_MIN_HEIGHT, NODE_PORT_TOP + portRows * 20 + 18);
 
   return (
-    <div className={`component-node node-shape-${data.componentType} ${selected ? "selected" : ""} ${data.health ?? "ok"}`} style={{ minHeight }}>
+    <div className={`component-node node-shape-${data.componentType} ${selected ? "selected" : ""} ${data.health ?? "ok"}`} data-category={definition.category.toLowerCase()} style={{ minHeight }}>
       <div className="node-header">
         <span className="node-icon">
           {frameLayout ? <FrameLayoutIcon frame={frameLayout} size={17} /> : <Icon size={16} />}
@@ -815,9 +819,9 @@ function checkPortConnection(connection: Connection | DesignEdge, nodes: DesignN
     return { valid: false, message: `${sourcePort.kind.toUpperCase()} cannot connect to ${targetPort.kind.toUpperCase()}.` };
   }
 
-  const componentMessage = componentCompatibilityMessage(
-    source.data.componentType,
-    target.data.componentType,
+  const componentMessage = componentConnectionMessage(
+    source,
+    target,
     connection.sourceHandle,
     connection.targetHandle
   );
@@ -848,6 +852,24 @@ function anchoredLayerPosition(point: { clientX?: number; clientY?: number; x?: 
 
 function isTextEditingTarget(target: EventTarget | null) {
   return target instanceof HTMLElement && Boolean(target.closest("input, textarea, select, [contenteditable='true'], .nokey"));
+}
+
+function isCanvasShortcutTarget(target: EventTarget | null) {
+  return target instanceof Element && Boolean(target.closest(".react-flow")) &&
+    !target.closest("button, a, input, textarea, select, [role='button'], [role='tab'], [contenteditable='true'], .nokey");
+}
+
+function canvasMotionDuration(duration: number) {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : duration;
+}
+
+function focusWorkbenchInspector() {
+  requestAnimationFrame(() => {
+    const panel = document.getElementById("workspace-inspector");
+    if (!panel || document.querySelector("dialog[open]")) return;
+    panel.focus({ preventScroll: true });
+    if (window.matchMedia("(max-width: 1100px)").matches) panel.scrollIntoView({ block: "start" });
+  });
 }
 
 function targetDefaults(settings: SimulationSettings): GcsTargetSettings[] {
@@ -2808,7 +2830,7 @@ function App() {
 
       if (cleanSnapshot.nodes.length > 0) {
         window.setTimeout(() => {
-          void fitView({ duration: 350, padding: 0.22, maxZoom: 1.05 });
+          void fitView({ duration: canvasMotionDuration(350), padding: 0.22, maxZoom: 1.05 });
         }, 50);
       }
     },
@@ -3122,7 +3144,7 @@ function App() {
         const signal = signalForEdge(edge, nodes);
         const issue = edgeIssueMap.get(edge.id);
         const issueMessages = edgeIssueMessageMap.get(edge.id) ?? [];
-        const color = issue === "error" ? "#c83f3f" : issue === "warning" ? "#c56b21" : signal ? signalColors[signal] : "#8ca0a5";
+        const color = issue === "error" ? "#dc2626" : issue === "warning" ? "#c2410c" : signal ? signalColors[signal] : "#8ca0a5";
         const displayEdge = { ...edge, data: { ...edge.data, signal, issues: issueMessages } };
         const details = connectionDetails(displayEdge, nodes);
         return {
@@ -3146,6 +3168,10 @@ function App() {
         };
       }),
     [edgeIssueMap, edgeIssueMessageMap, edges, nodes, selectedEdgeId]
+  );
+  const canvasSignals = useMemo(
+    () => SIGNAL_KINDS.filter((signal) => visibleEdges.some((edge) => edge.data?.signal === signal)),
+    [visibleEdges]
   );
 
   const selectedNode = nodes.find((node) => node.id === selectedNodeId);
@@ -3198,6 +3224,17 @@ function App() {
     });
   }, [settings.windGustMps, settings.windSpeedMps, telemetryStatus]);
   const performanceEstimate = useMemo(() => analyzePerformance(nodes, settings, selectedNode), [nodes, selectedNode, settings]);
+  const surveyPlan = useMemo(() => surveyPlanWithDefaults(settings.survey), [settings.survey]);
+  const liveVehiclePosition = useMemo(() => {
+    for (const vehicle of telemetryStatus?.vehicles ?? []) {
+      // 0,0 is reported before the EKF has an origin or the GPS has a fix.
+      const fix = vehicle.position?.lat || vehicle.position?.lon ? vehicle.position : vehicle.gps?.fixType && vehicle.gps.fixType >= 3 ? vehicle.gps : undefined;
+      if (fix && Number.isFinite(fix.lat) && Number.isFinite(fix.lon) && (fix.lat || fix.lon)) {
+        return { lat: fix.lat as number, lon: fix.lon as number, label: `SYS ${vehicle.sysid}` };
+      }
+    }
+    return null;
+  }, [telemetryStatus]);
   const batteryAlertSettings = useMemo(() => {
     const pack = nodes.find((node) => node.data.componentType === "battery");
     const metrics = pack ? batteryMetrics(pack.data.properties) : undefined;
@@ -3500,7 +3537,7 @@ function App() {
     setTab("inspector");
     setStatusMessage(`${definition.name} added`);
     window.setTimeout(() => {
-      void fitView({ nodes: [{ id: node.id }], duration: 450, padding: 0.75, maxZoom: 1.05 });
+      void fitView({ nodes: [{ id: node.id }], duration: canvasMotionDuration(450), padding: 0.75, maxZoom: 1.05 });
     }, 50);
   };
 
@@ -3540,7 +3577,7 @@ function App() {
     setTab("inspector");
     setStatusMessage(`${template.name} added`);
     window.setTimeout(() => {
-      void fitView({ nodes: [{ id: node.id }], duration: 450, padding: 0.75, maxZoom: 1.05 });
+      void fitView({ nodes: [{ id: node.id }], duration: canvasMotionDuration(450), padding: 0.75, maxZoom: 1.05 });
     }, 50);
   };
 
@@ -3918,7 +3955,7 @@ function App() {
       return;
     }
 
-    void fitView({ nodes: [{ id: selectedNode.id }], duration: 350, padding: 0.75, maxZoom: 1.05 });
+    void fitView({ nodes: [{ id: selectedNode.id }], duration: canvasMotionDuration(350), padding: 0.75, maxZoom: 1.05 });
     setStatusMessage(`${selectedNode.data.label} centered`);
   };
 
@@ -3955,7 +3992,7 @@ function App() {
     setTab("inspector");
     setStatusMessage("Component duplicated");
     window.setTimeout(() => {
-      void fitView({ nodes: [{ id: duplicate.id }], duration: 350, padding: 0.75, maxZoom: 1.05 });
+      void fitView({ nodes: [{ id: duplicate.id }], duration: canvasMotionDuration(350), padding: 0.75, maxZoom: 1.05 });
     }, 50);
   };
 
@@ -3988,7 +4025,7 @@ function App() {
       return;
     }
 
-    void fitView({ nodes: [{ id: node.id }], duration: 350, padding: 0.75, maxZoom: 1.05 });
+    void fitView({ nodes: [{ id: node.id }], duration: canvasMotionDuration(350), padding: 0.75, maxZoom: 1.05 });
     setStatusMessage(`${node.data.label} centered`);
     setContextMenu(null);
   };
@@ -4127,7 +4164,7 @@ function App() {
     setStatusMessage(message);
     if (normalized.nodes.length > 0) {
       window.setTimeout(() => {
-        void fitView({ duration: 450, padding: 0.22, maxZoom: 1.05 });
+        void fitView({ duration: canvasMotionDuration(450), padding: 0.22, maxZoom: 1.05 });
       }, 50);
     }
   };
@@ -4326,6 +4363,19 @@ function App() {
     }
   };
 
+  const handleUseSurveyMission = (text: string, result: SurveyPlanResult) => {
+    try {
+      // The shared parser guarantees the upload path accepts the generated file.
+      const items = parseMissionText(text);
+      const distanceKm = Math.round(result.routeLengthM / 10) / 100;
+      setSettings((currentSettings) => ({ ...currentSettings, missionDistanceKm: distanceKm, missionAltitudeM: result.plan.altitudeM }));
+      setImportedMission({ text, name: `${safeFileName(designName)}-survey.waypoints`, itemCount: items.length, distanceKm, source: "survey" });
+      setStatusMessage(`Survey selected for the next mission upload (${items.length} items, ${distanceKm.toFixed(2)} km route)`);
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : "Could not use the survey route");
+    }
+  };
+
   const handleStartTelemetry = async () => {
     try {
       const status = await startTelemetryListener(telemetryPort, telemetryHost);
@@ -4507,7 +4557,7 @@ function App() {
       const key = event.key.toLowerCase();
       const commandKey = event.ctrlKey || event.metaKey;
 
-      if (key === "escape") {
+      if (key === "escape" && isCanvasShortcutTarget(event.target)) {
         event.preventDefault();
         clearSelection();
         setStatusMessage("Selection cleared");
@@ -4575,6 +4625,10 @@ function App() {
         void handleParamsDownload();
         return;
       }
+
+      // Object edits belong to the schematic. Navigation, inspector controls,
+      // and the 3D view must never nudge or delete a selected 2D object.
+      if (!isCanvasShortcutTarget(event.target)) return;
 
       if (commandKey && key === "d" && selectedNode) {
         event.preventDefault();
@@ -4686,12 +4740,14 @@ function App() {
     setTab(nextTab);
     setRightPanelMode("tools");
     setCompactPane("inspector");
+    focusWorkbenchInspector();
   };
 
   const handleDomainChange = (domain: EngineeringDomainId) => {
     setActiveDomain(domain);
     setRightPanelMode("domain");
     setCompactPane("inspector");
+    focusWorkbenchInspector();
     setStatusMessage(`${domainViews.find((candidate) => candidate.id === domain)?.label ?? "Engineering"} review opened`);
   };
 
@@ -4798,8 +4854,8 @@ function App() {
       <div className="compact-workspace-controls">
         <button type="button" className="compact-tools-trigger" aria-haspopup="dialog" aria-controls="workbench-tool-dialog" aria-expanded={mobileToolsOpen} onClick={() => setMobileToolsOpen(true)}><Menu size={18} aria-hidden="true" />Tools</button>
         <div role="group" aria-label="Workspace panel" className="compact-pane-switch">
-          <button type="button" aria-pressed={compactPane === "workspace"} onClick={() => setCompactPane("workspace")}><GitBranch size={16} aria-hidden="true" />Workspace</button>
-          <button type="button" aria-pressed={compactPane === "inspector"} onClick={() => setCompactPane("inspector")}><Settings size={16} aria-hidden="true" />Inspector</button>
+          <button type="button" aria-controls="workspace-canvas" aria-pressed={compactPane === "workspace"} onClick={() => setCompactPane("workspace")}><GitBranch size={16} aria-hidden="true" />Workspace</button>
+          <button type="button" aria-controls="workspace-inspector" aria-pressed={compactPane === "inspector"} onClick={() => { setCompactPane("inspector"); focusWorkbenchInspector(); }}><Settings size={16} aria-hidden="true" />Inspector</button>
         </div>
         {compactPane === "inspector" ? <label className="compact-domain-picker">Engineering domain<select value={activeDomain} onChange={(event) => handleDomainChange(event.target.value as EngineeringDomainId)}>{domainViews.map((domain) => <option value={domain.id} key={domain.id}>{domain.shortLabel ?? domain.label} · {domain.completed}/{domain.total}</option>)}</select></label> : null}
       </div>
@@ -5105,7 +5161,7 @@ function App() {
               setContextMenu(null);
             }}
             connectionLineType={ConnectionLineType.SmoothStep}
-            connectionLineStyle={{ stroke: "#138a83", strokeWidth: 2.4 }}
+            connectionLineStyle={{ stroke: "#2563eb", strokeWidth: 2.4 }}
             deleteKeyCode={null}
             edgesFocusable
             edgesReconnectable
@@ -5115,9 +5171,20 @@ function App() {
             maxZoom={1.6}
             proOptions={{ hideAttribution: true }}
           >
-            <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-            <Controls showInteractive={false} />
+            <Background variant={BackgroundVariant.Dots} gap={20} size={1.4} color="#cbd5e1" />
+            <Controls showInteractive={false} orientation="horizontal" />
             <MiniMap pannable zoomable nodeStrokeWidth={3} />
+            {canvasSignals.length > 0 ? (
+              <Panel position="top-right" className="canvas-bus-legend" aria-label="Bus protocols in this design">
+                <span>Bus protocol</span>
+                {canvasSignals.map((signal) => (
+                  <span className="canvas-bus-legend-item" key={signal}>
+                    <span className={`legend-swatch ${signal}`} aria-hidden="true" />
+                    {signalLabel(signal)}
+                  </span>
+                ))}
+              </Panel>
+            ) : null}
             </ReactFlow>
 
           {hoveredEdgeDetails && hoveredTooltipPosition ? (
@@ -5212,7 +5279,7 @@ function App() {
               onAutoFix={() => applyAutoWireSuggestions()}
               autoFixCount={wireSuggestions.length}
               onRunCheck={handleRunDomainCheck}
-              onOpenTools={() => { setRightPanelMode("tools"); setCompactPane("inspector"); }}
+              onOpenTools={() => openToolPanel("inspector")}
             />
           ) : (
             <>
@@ -5221,7 +5288,7 @@ function App() {
               type="button"
               title={`Back to the ${activeDomainView.label} acceptance review`}
               aria-label={`Back to ${activeDomainView.shortLabel ?? activeDomainView.label} check`}
-              onClick={() => setRightPanelMode("domain")}
+              onClick={() => { setRightPanelMode("domain"); focusWorkbenchInspector(); }}
             >
               <ShieldCheck size={16} />
               {activeDomainView.shortLabel ?? activeDomainView.label} check
@@ -5731,6 +5798,8 @@ function App() {
                   </label>
                 </div>
 
+                <GeofenceSettings settings={settings} onChange={(patch) => setSettings((current) => ({ ...current, ...patch }))} />
+
                 <p className="scenario-note">{scenarioHint(settings)}</p>
                 <button className="guide-action" type="button" onClick={handleRunScenario}>
                   <CheckCircle2 size={15} />
@@ -5883,6 +5952,22 @@ function App() {
               onUpload={(vehicle) => void handleMissionUpload(vehicle)}
               onDownload={(vehicle) => void handleMissionDownload(vehicle)}
               onSaveDownloaded={handleSaveDownloadedMission}
+            />
+          )}
+
+          {tab === "survey" && (
+            <SurveyPlannerPanel
+              plan={surveyPlan}
+              settings={settings}
+              enduranceMin={performanceEstimate.missionEnduranceMin}
+              livePosition={liveVehiclePosition}
+              selectedSurveyText={importedMission?.source === "survey" ? importedMission.text : null}
+              onChange={(plan) => setSettings((current) => ({ ...current, survey: plan }))}
+              onUseAsMission={handleUseSurveyMission}
+              onDownload={(text) => {
+                downloadText(`${safeFileName(designName)}-survey.waypoints`, text, "text/plain");
+                setStatusMessage("Survey waypoints exported");
+              }}
             />
           )}
 
@@ -6068,7 +6153,7 @@ function App() {
 
       <nav className="compact-quicknav" aria-label="Mobile workspace shortcuts">
         <button type="button" aria-pressed={compactPane === "workspace"} onClick={() => setCompactPane("workspace")}><GitBranch size={20} aria-hidden="true" /><span>Workspace</span></button>
-        <button type="button" aria-pressed={compactPane === "inspector" && rightPanelMode === "domain"} onClick={() => { setRightPanelMode("domain"); setCompactPane("inspector"); }}><ShieldCheck size={20} aria-hidden="true" /><span>Review</span></button>
+        <button type="button" aria-controls="workspace-inspector" aria-pressed={compactPane === "inspector" && rightPanelMode === "domain"} onClick={() => { setRightPanelMode("domain"); setCompactPane("inspector"); focusWorkbenchInspector(); }}><ShieldCheck size={20} aria-hidden="true" /><span>Review</span></button>
         <button type="button" aria-pressed={compactPane === "inspector" && rightPanelMode === "tools" && tab === "mission"} onClick={() => openToolPanel("mission")}><MapPin size={20} aria-hidden="true" /><span>Mission</span></button>
         <button type="button" aria-pressed={compactPane === "inspector" && rightPanelMode === "tools" && tab === "params"} onClick={() => openToolPanel("params")}><ScrollText size={20} aria-hidden="true" /><span>Params</span></button>
         <button type="button" aria-pressed={compactPane === "inspector" && rightPanelMode === "tools" && tab === "firmware"} onClick={() => openToolPanel("firmware")}><CircuitBoard size={20} aria-hidden="true" /><span>Firmware</span></button>

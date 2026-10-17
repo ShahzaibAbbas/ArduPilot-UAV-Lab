@@ -1,5 +1,9 @@
 # Stitch workbench redesign
 
+**Current design (October 17, 2026):** the [Aerospace Avionics Workbench redesign](STITCH_AVIONICS_REDESIGN_2026-10-17.md) was generated in the live Stitch editor and replaces the navy/teal palette below with graphite chrome and a blue accent. The sections below record the earlier passes.
+
+The [October 16 UI / UX / HCI refinement](UI_UX_HCI_2026-10-16.md) applies the supplied exports' compact domain navigation, reduces canvas chrome, improves issue review and keyboard focus, and records fresh desktop/phone comparisons. The live Stitch editor remained unavailable during that pass; the retained exports are the visual source.
+
 The main engineering workspace was redesigned using [Google Stitch project: ArduPilot UAV Engineering Workbench](https://stitch.withgoogle.com/projects/4677173730672292705).
 
 Stitch generated the **Aerospace Workbench** design system and a desktop 2D systems workbench. The implementation adapts its dark ink header and navigation, light technical canvas, teal selection states, restrained typography, verification inspector, and evidence cards to the existing React application.

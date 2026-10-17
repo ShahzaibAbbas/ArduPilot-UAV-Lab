@@ -1,4 +1,5 @@
 import type {
+  DesignEdge,
   DesignNode,
   EngineeringDomainId,
   EngineeringManagementState,
@@ -10,6 +11,7 @@ import type {
   SimulationSettings
 } from "./design";
 import { batteryMetrics } from "../../server/batteryModel.js";
+import { reachablePowerNodeIds, validDesignConnections } from "./validators";
 
 export interface EngineeringCheckInput {
   id: string;
@@ -223,43 +225,73 @@ function defaultLoad(node: DesignNode, nodes: readonly DesignNode[]): Omit<Power
   return null;
 }
 
-function autoRailLimits(nodes: readonly DesignNode[]): Record<PowerRailId, { continuousCurrentA: number; peakCurrentA: number }> {
+function autoRailLimits(nodes: readonly DesignNode[], edges: readonly DesignEdge[], rows: readonly PowerLoadRow[]): Record<PowerRailId, { continuousCurrentA: number; peakCurrentA: number }> {
   const battery = nodes.find((node) => node.data.componentType === "battery");
   const batteryRating = battery ? batteryMetrics(battery.data.properties) : undefined;
   const batteryValid = batteryRating && !batteryRating.issues.some((issue) => issue.severity === "error");
   const batteryContinuous = batteryValid ? batteryRating.continuousCurrentA : 0;
   const batteryPeak = batteryValid ? batteryRating.burstCurrentA : 0;
-  const pdb = nodes.find((node) => node.data.componentType === "power-distribution-board");
-  const fuse = nodes.find((node) => node.data.componentType === "fuse");
-  const harness = nodes.find((node) => node.data.componentType === "wiring-harness");
-  const batteryContinuousCandidates = [
-    pdb ? propertyNumber(pdb, "continuousCurrentA") : 0,
-    fuse ? propertyNumber(fuse, "ratingAmps") : 0,
-    harness ? propertyNumber(harness, "maxCurrentA") : 0
-  ].filter((value) => value > 0);
-  const batteryPeakCandidates = [
-    pdb ? propertyNumber(pdb, "peakCurrentA") || propertyNumber(pdb, "continuousCurrentA") : 0,
-    fuse ? propertyNumber(fuse, "ratingAmps") : 0,
-    harness ? propertyNumber(harness, "maxCurrentA") : 0
-  ].filter((value) => value > 0);
-  const powerModule = nodes.find((node) => node.data.componentType === "power-module");
-  const regulated5 = powerModule ? positive(propertyNumber(powerModule, "regulatedMaxAmps", 5), 5) : 5;
-  const auxCurrent = pdb ? positive(propertyNumber(pdb, "auxCurrentA", 5), 5) : 5;
+  const connections = validDesignConnections(nodes, edges);
+  const powered = reachablePowerNodeIds(battery ? [battery.id] : [], nodes, connections);
+  const poweredEscs = nodes.filter((node) => node.data.componentType === "esc" && powered.has(node.id));
+  const propulsionPath = reachablePowerNodeIds(poweredEscs.map((node) => node.id), nodes, connections, true);
+  // Only hardware on a battery-to-propulsion path limits this aggregate bus.
+  // A spare module, or a module on a separate avionics branch, is not in series.
+  const distribution = nodes.filter((node) => powered.has(node.id) && propulsionPath.has(node.id));
+  const currentKeys: Record<string, [string, string]> = {
+    "power-distribution-board": ["continuousCurrentA", "peakCurrentA"],
+    "power-module": ["maxAmps", "peakAmps"],
+    fuse: ["ratingAmps", "ratingAmps"],
+    "wiring-harness": ["maxCurrentA", "maxCurrentA"]
+  };
+  const batteryContinuousCandidates = distribution.flatMap((node) => currentKeys[node.data.componentType]
+    ? [propertyNumber(node, currentKeys[node.data.componentType][0])] : []).filter((value) => value > 0);
+  const batteryPeakCandidates = distribution.flatMap((node) => currentKeys[node.data.componentType]
+    ? [propertyNumber(node, currentKeys[node.data.componentType][1]) || propertyNumber(node, currentKeys[node.data.componentType][0])] : []).filter((value) => value > 0);
+  const regulatorLimit = (rail: PowerRailId) => {
+    const loadIds = rows.filter((row) => row.rail === rail && row.enabled).map((row) => row.nodeId);
+    const regulators = new Set<DesignNode>();
+    const reached = new Set(loadIds);
+    const pending = [...loadIds];
+    while (pending.length) {
+      const target = pending.pop()!;
+      for (const edge of connections.filter((edge) => edge.target === target && edge.targetHandle === "power-in")) {
+        const source = nodes.find((node) => node.id === edge.source);
+        if (!source || !powered.has(source.id)) continue;
+        const isRegulator = source.data.componentType === "power-module" && rail === "regulated-5v" && propertyNumber(source, "regulatedVoltage") >= 4.8 && propertyNumber(source, "regulatedVoltage") <= 5.5 ||
+          source.data.componentType === "power-distribution-board" && String(source.data.properties.auxVoltage).includes(rail === "regulated-5v" ? "5 V" : "12 V");
+        if (isRegulator) { regulators.add(source); continue; }
+        if (!reached.has(source.id)) { reached.add(source.id); pending.push(source.id); }
+      }
+    }
+    // Unknown means unknown: neither notes nor an assumed transient multiplier
+    // can create current capacity. Independent regulators need separate budgets.
+    const ratings = [...regulators].map((node) => Math.max(0, propertyNumber(node, node.data.componentType === "power-module" ? "regulatedMaxAmps" : "auxCurrentA")));
+    return ratings.length ? Math.min(...ratings) : 0;
+  };
+  const regulated5 = regulatorLimit("regulated-5v");
+  const regulated12 = regulatorLimit("regulated-12v");
 
   return {
     "battery-bus": {
       continuousCurrentA: Math.min(batteryContinuous, ...batteryContinuousCandidates),
       peakCurrentA: Math.min(batteryPeak, ...batteryPeakCandidates)
     },
-    "regulated-5v": { continuousCurrentA: regulated5, peakCurrentA: regulated5 * 1.5 },
-    "regulated-12v": { continuousCurrentA: auxCurrent, peakCurrentA: auxCurrent * 1.5 }
+    "regulated-5v": { continuousCurrentA: regulated5, peakCurrentA: regulated5 },
+    "regulated-12v": { continuousCurrentA: regulated12, peakCurrentA: regulated12 }
   };
 }
 
+/**
+ * Aggregate planning estimate. Supply edges to apply installed path ratings;
+ * without wiring, regulator capacity is unknown. Branches are not load-flow
+ * solved: independent supplies need separate budgets and measured load data.
+ */
 export function buildPowerBudget(
   nodes: readonly DesignNode[],
   _settings: SimulationSettings,
-  state?: Partial<EngineeringManagementState> | null
+  state?: Partial<EngineeringManagementState> | null,
+  edges: readonly DesignEdge[] = []
 ): PowerBudget {
   const management = managementWithDefaults(state);
   const rows = nodes.flatMap((node): PowerLoadRow[] => {
@@ -284,7 +316,7 @@ export function buildPowerBudget(
     }];
   });
 
-  const automaticLimits = autoRailLimits(nodes);
+  const automaticLimits = autoRailLimits(nodes, edges, rows);
   const reserveTargetPercent = management.powerReservePercent;
   const rails = railIds.map((id): PowerRailBudget => {
     const railRows = rows.filter((row) => row.rail === id);

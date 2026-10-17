@@ -20,8 +20,8 @@ function loadTypeScript(relativeFile) {
   loaded.set(file, module);
   new Function("require", "module", "exports", outputText)((specifier) => {
     if (specifier === "@xyflow/react") return { MarkerType };
-    if (specifier.endsWith("/server/batteryModel.js") || specifier === "../../server/batteryModel.js") {
-      return requirePackage(path.resolve(sourceRoot, "../server/batteryModel.js"));
+    if (specifier.startsWith(".") && specifier.endsWith(".js")) {
+      return requirePackage(path.resolve(path.dirname(file), specifier));
     }
     assert.ok(specifier.startsWith("."));
     return loadTypeScript(path.relative(sourceRoot, path.resolve(path.dirname(file), `${specifier}.ts`)));
@@ -172,4 +172,47 @@ test("multiple CAN sensors can share a harness bus without conflicting input fee
   assert.equal(validDesignConnections(nodes, edges).length, edges.length);
   assert.equal(autoWireSuggestions(nodes, edges, settings).some((entry) => entry.signal === "can"), false);
   assert.equal(validateDesign(nodes, edges, settings).issues.some((issue) => issue.title === "Competing input connections"), false);
+});
+
+test("DroneCAN GPS and compass use CAN while legacy nodes retain their original buses", () => {
+  const nodes = [node("flight-controller", "fc"), node("gps", "can-gps", { interface: "DroneCAN" }),
+    node("compass", "can-compass", { interface: "DroneCAN" }), node("gps", "legacy-gps"), node("compass", "legacy-compass")];
+  delete nodes.find((entry) => entry.id === "legacy-gps").data.properties.interface;
+  delete nodes.find((entry) => entry.id === "legacy-compass").data.properties.interface;
+  const suggestions = autoWireSuggestions(nodes, [], settings);
+  assert.ok(contains(suggestions, "can-gps", "can-out", "fc", "can-in"));
+  assert.ok(contains(suggestions, "can-compass", "can-out", "fc", "can-in"));
+  assert.ok(contains(suggestions, "legacy-gps", "uart-out", "fc", "uart-in"));
+  assert.ok(contains(suggestions, "legacy-compass", "i2c-out", "fc", "i2c-in"));
+  const repaired = toEdges(suggestions);
+  assert.equal(validDesignConnections(nodes, repaired).length, repaired.length);
+  assert.equal(autoWireSuggestions(nodes, repaired, settings).length, 0);
+});
+
+test("an incompatible sensor interface never satisfies the controller data path", () => {
+  for (const [type, handle] of [["gps", "uart-out"], ["compass", "i2c-out"], ["optical-flow", "i2c-out"], ["airspeed-sensor", "analog-out"]]) {
+    const sensor = node(type, "sensor", { interface: "DroneCAN" });
+    const nodes = [node("flight-controller", "fc"), node("wiring-harness", "harness"), sensor];
+    const kind = handle.replace("-out", "");
+    const wrongWire = edge("sensor", handle, "harness", `${kind}-in`);
+    const directWrongWire = edge("sensor", handle, "fc", `${kind}-in`);
+    const original = kind === "analog" ? [directWrongWire] : [wrongWire, edge("harness", `${kind}-out`, "fc", `${kind}-in`)];
+    const byId = new Map(nodes.map((entry) => [entry.id, entry]));
+    assert.equal(componentHasControllerDataPath(sensor, original, byId), false, type);
+    assert.ok(validateDesign(nodes, original, settings).issues.some((issue) => issue.title === "Sensor interface mismatch" && issue.nodeIds.includes(sensor.id)), type);
+    const repaired = [edge("sensor", "can-out", "harness", "can-in"), edge("harness", "can-out", "fc", "can-in")];
+    assert.equal(componentHasControllerDataPath(sensor, repaired, byId), true, type);
+    assert.equal(validDesignConnections(nodes, repaired).length, repaired.length, type);
+    assert.equal(validateDesign(nodes, repaired, settings).issues.some((issue) => issue.title === "Sensor interface mismatch"), false, type);
+  }
+});
+
+test("auto-wire does not propose PM07 analog telemetry to a digital-power Pixhawk", () => {
+  const nodes = [node("power-module", "pm", { specModel: "PM07 14S (factory XT60 wiring)" }),
+    node("flight-controller", "fc", { board: "Pixhawk 6X" })];
+  const suggestions = autoWireSuggestions(nodes, [], settings);
+  assert.ok(contains(suggestions, "pm", "power-out", "fc", "power-in"));
+  assert.equal(suggestions.some((entry) => entry.signal === "analog"), false);
+  nodes[1].data.properties.board = "Pixhawk 6C";
+  assert.ok(contains(autoWireSuggestions(nodes, [], settings), "pm", "analog-out", "fc", "analog-in"));
 });

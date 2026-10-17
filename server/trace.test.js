@@ -224,6 +224,19 @@ test("rejects incomplete frames and recovers after a stray truncated frame marke
   assert.deepEqual(parseMavlinkDatagram(undefined), []);
 });
 
+test("a corrupt frame length cannot hide a later valid MAVLink frame", () => {
+  for (const version of [1, 2]) {
+    const damaged = mavlinkFrame({ version });
+    const valid = mavlinkFrame({ version, sysid: 42 });
+    // A damaged length makes the first candidate consume the start of the next
+    // frame. Its failed CRC must trigger a search for the next frame marker.
+    damaged[1] += 5;
+    const packets = parseMavlinkDatagram(Buffer.concat([damaged, valid]));
+    assert.equal(packets[0].checksumStatus, "invalid");
+    assert.ok(packets.some((packet) => packet.checksumStatus === "valid" && packet.sysid === 42));
+  }
+});
+
 async function waitFor(check, timeout = 3000) {
   const deadline = Date.now() + timeout;
   while (!check()) {
@@ -358,6 +371,27 @@ test("listener restart clears return links and status snapshots cannot mutate li
     await assert.rejects(sendMavlinkCommand({ sysid: 241, compid: 3, action: "custom", commandId: 511 }), /component id 3/);
     await assert.rejects(sendMavlinkCommand({ sysid: 241, compid: 256, action: "custom", commandId: 511 }), /component id/);
     await assert.rejects(sendMavlinkCommand({ sysid: 241, compid: 2, action: "custom", commandId: 511, params: [1e100] }), /finite float/);
+  });
+});
+
+test("system-only commands and mission requests prefer the autopilot over camera heartbeats", async () => {
+  await withTelemetryPeer(async ({ send, received }) => {
+    send(mavlinkFrame({ compid: 100, payload: Buffer.from([0, 0, 0, 0, 30, 8, 0, 4, 3]) }));
+    await waitFor(() => telemetryStatus().vehicles.length === 2);
+    // Refreshing the autopilot moves it after the camera in discovery order.
+    send(mavlinkFrame());
+    await waitFor(() => telemetryStatus().vehicles.find((vehicle) => vehicle.compid === 2)?.messageCount === 2);
+    await sendMavlinkCommand({ sysid: 241, action: "custom", commandId: 511 });
+    await waitFor(() => received.length === 1);
+    assert.equal(received[0].payload[31], 2);
+    // Explicit component addressing still supports commands to peripherals.
+    await sendMavlinkCommand({ sysid: 241, compid: 100, action: "custom", commandId: 511 });
+    await waitFor(() => received.length === 2);
+    assert.equal(received[1].payload[31], 100);
+    await downloadMission({ sysid: 241 });
+    await waitFor(() => received.length === 3);
+    assert.equal(received[2].msgid, 43);
+    assert.equal(received[2].payload[1], 2);
   });
 });
 

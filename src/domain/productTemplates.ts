@@ -14,6 +14,37 @@ const batteryPresetDefaults = {
   balanceConnector: ""
 };
 
+// These limits describe the supplied assembly, including its factory wiring.
+// The board-only rating must not override a lower connector or wire rating.
+const holybroPm07Properties = {
+  maxAmps: 30,
+  peakAmps: 60,
+  inputCellsMax: 14,
+  regulatedVoltage: 5.2,
+  regulatedMaxAmps: 3,
+  specManufacturer: "Holybro",
+  specModel: "PM07 14S (factory XT60 wiring)",
+  specPartNumber: "15008",
+  specMassG: 43.8,
+  specDatasheetUrl: "https://holybro.com/collections/power-modules-pdbs/products/pixhawk-4-power-module-pm07",
+  specCheckedDate: "2026-10-16",
+  specNotes: "Factory XT60/12 AWG assembly: 30 A continuous / 60 A burst (<60 s). Bare PCB: 90 A continuous / 140 A burst; higher current requires suitable replacement connectors and wiring. 2–14S input, 5.2 V / 3 A maximum output. Analog telemetry is not compatible with Pixhawk 5X/6X power ports; use a suitable digital power module."
+};
+
+const hobbywingXrotor40aProperties = {
+  protocol: "PWM",
+  maxAmps: 40,
+  peakAmps: 60,
+  maxCells: 6,
+  becVoltage: 0,
+  specManufacturer: "Hobbywing",
+  specModel: "XRotor 40A 6S BLDC",
+  specMassG: 18.5,
+  specDatasheetUrl: "https://www.hobbywing.com/en/index.php/products/xrotor-40a122.html",
+  specCheckedDate: "2026-10-16",
+  specNotes: "Standard XRotor 40A 6S BLDC: 40 A continuous / 60 A peak, 2–6S LiPo, no BEC, PWM throttle up to 621 Hz. This is not the XRotor Micro/BLHeli series; do not assume DShot support. Confirm the exact international/Asian wiring variant."
+};
+
 export const productTemplates: CustomComponentTemplate[] = [
   {
     id: "preset-cube-orange-plus",
@@ -27,22 +58,27 @@ export const productTemplates: CustomComponentTemplate[] = [
       imuRateHz: 400,
       specManufacturer: "CubePilot",
       specModel: "Cube Orange+",
-      specNotes: "Starter preset; verify exact board revision and carrier wiring before purchase."
+      specDatasheetUrl: "https://docs.cubepilot.org/autopilot/the-cube/introduction/interface-specifications",
+      specCheckedDate: "2026-10-16",
+      specNotes: "CubePilot interface reference; verify the exact Cube revision and carrier pinout. The 400 Hz lab setting is a configurable starting point, not a published IMU sampling limit."
     }
   },
   {
     id: "preset-pixhawk-6c",
-    name: "Pixhawk 6C",
+    name: "Pixhawk 6C (plastic case)",
     baseType: "flight-controller",
     category: "Core" satisfies ComponentDefinition["category"],
-    summary: "Pixhawk-class ArduPilot controller preset.",
+    summary: "Holybro FMUv6C controller with analog power inputs, plastic-case variant.",
     properties: {
       board: "Pixhawk 6C",
       firmware: "ArduCopter",
       imuRateHz: 400,
       specManufacturer: "Holybro",
-      specModel: "Pixhawk 6C",
-      specNotes: "Starter preset; confirm connector pinout and power-module compatibility."
+      specModel: "Pixhawk 6C (plastic case)",
+      specMassG: 34.6,
+      specDatasheetUrl: "https://docs.holybro.com/autopilot/pixhawk-6c/technical-specification",
+      specCheckedDate: "2026-10-16",
+      specNotes: "Plastic case: 34.6 g; aluminum case: 59.3 g. STM32H743, two analog power inputs, two CAN buses, 6 V maximum power input. The 400 Hz lab setting is a configurable starting point, not a published IMU sampling limit. Confirm board revision and connector pinout."
     }
   },
   {
@@ -50,18 +86,8 @@ export const productTemplates: CustomComponentTemplate[] = [
     name: "Holybro PM07 14S",
     baseType: "power-module",
     category: "Power" satisfies ComponentDefinition["category"],
-    summary: "Analog 2–14S power module with 90 A continuous and 140 A burst PCB ratings.",
-    properties: {
-      maxAmps: 90,
-      peakAmps: 140,
-      inputCellsMax: 14,
-      regulatedVoltage: 5.2,
-      specManufacturer: "Holybro",
-      specModel: "PM07 14S",
-      specMassG: 43.8,
-      specDatasheetUrl: "https://holybro.com/collections/power-modules-pdbs/products/pixhawk-4-power-module-pm07",
-      specNotes: "2–14S input; PCB 90 A continuous / 140 A burst under the manufacturer's conditions. Pre-fitted XT60 and 12 AWG wiring are separately limited to 30 A continuous / 60 A burst unless changed. Analog voltage/current telemetry; verify Pixhawk compatibility."
-    }
+    summary: "Analog 2–14S module; factory XT60 wiring limits the assembly to 30 A continuous / 60 A burst.",
+    properties: { ...holybroPm07Properties }
   },
   {
     id: "preset-4s-5200-lipo",
@@ -173,28 +199,16 @@ export const productTemplates: CustomComponentTemplate[] = [
     name: "Holybro PM07",
     baseType: "power-module",
     category: "Power" satisfies ComponentDefinition["category"],
-    summary: "Power module preset for voltage/current sensing.",
-    properties: {
-      maxAmps: 90,
-      regulatedVoltage: 5.3,
-      specManufacturer: "Holybro",
-      specModel: "PM07",
-      specNotes: "Starter wiring preset; confirm current sensor scale before flight."
-    }
+    summary: "PM07 14S with factory XT60 wiring: 30 A continuous / 60 A burst.",
+    properties: { ...holybroPm07Properties }
   },
   {
     id: "preset-hobbywing-xrotor-40a",
     name: "Hobbywing X-Rotor 40A",
     baseType: "esc",
     category: "Propulsion" satisfies ComponentDefinition["category"],
-    summary: "Common multirotor ESC preset.",
-    properties: {
-      protocol: "DShot300",
-      maxAmps: 40,
-      specManufacturer: "Hobbywing",
-      specModel: "X-Rotor 40A",
-      specNotes: "Starter ESC preset; verify firmware protocol and continuous current."
-    }
+    summary: "Standard PWM XRotor 40A 6S BLDC without BEC.",
+    properties: { ...hobbywingXrotor40aProperties }
   },
   {
     id: "preset-hobbywing-xrotor-40a-6s",
@@ -202,17 +216,7 @@ export const productTemplates: CustomComponentTemplate[] = [
     baseType: "esc",
     category: "Propulsion" satisfies ComponentDefinition["category"],
     summary: "40 A continuous / 60 A peak, 2–6S multirotor ESC without BEC.",
-    properties: {
-      protocol: "PWM",
-      maxAmps: 40,
-      peakAmps: 60,
-      maxCells: 6,
-      specManufacturer: "Hobbywing",
-      specModel: "XRotor 40A 6S BLDC",
-      specMassG: 18.5,
-      specDatasheetUrl: "https://a.hobbywing.com/en/products/xrotor-40a122",
-      specNotes: "Manufacturer lists 40 A continuous / 60 A peak, 2–6S LiPo, no BEC, and throttle signals up to 621 Hz. Confirm the exact international/Asian variant and protocol before wiring."
-    }
+    properties: { ...hobbywingXrotor40aProperties }
   },
   {
     id: "preset-tmotor-920kv",
@@ -233,13 +237,17 @@ export const productTemplates: CustomComponentTemplate[] = [
     name: "Here3 GPS",
     baseType: "gps",
     category: "Sensors" satisfies ComponentDefinition["category"],
-    summary: "GNSS module preset for ArduPilot designs.",
+    summary: "M8P-2 RTK GNSS with integrated ICM20948 compass and DroneCAN, up to 8 Hz.",
     properties: {
-      model: "u-blox M10",
-      rateHz: 5,
+      model: "Here3 DroneCAN",
+      interface: "DroneCAN",
+      rateHz: 8,
       specManufacturer: "CubePilot",
       specModel: "Here3 GPS",
-      specNotes: "Starter GNSS preset; verify protocol, compass presence, and CAN/UART wiring."
+      specMassG: 48.8,
+      specDatasheetUrl: "https://docs.cubepilot.org/here-3/here-3-manual",
+      specCheckedDate: "2026-10-16",
+      specNotes: "Here3 uses u-blox M8P-2, STM32F302, ICM20948, DroneCAN 1 Mbit/s, 5 V, 48.8 g. Here3+ also uses M8P-2 but differs in processor/sensors and weighs 51.8 g. This preset represents Here3, not Here3+. Configure the ArduPilot CAN driver and GPS type for DroneCAN; the integrated compass shares the CAN bus."
     }
   },
   {
@@ -250,11 +258,13 @@ export const productTemplates: CustomComponentTemplate[] = [
     summary: "ZED-F9P dual-band RTK rover with DroneCAN and integrated compass.",
     properties: {
       model: "H-RTK F9P RTK",
+      interface: "DroneCAN",
       rateHz: 8,
       specManufacturer: "Holybro",
       specModel: "H-RTK F9P DroneCAN Rover",
       specMassG: 123,
       specDatasheetUrl: "https://docs.holybro.com/gps-and-rtk-system/f9p-h-rtk-series/dronecan-f9p/specification",
+      specCheckedDate: "2026-10-16",
       specNotes: "ZED-F9P, DroneCAN 1 Mbit/s, RTK up to 8 Hz, 4.75–5.25 V, approximately 250 mA. The listed 123 g is the Rover configuration; confirm antenna and enclosure variant."
     }
   },
@@ -266,11 +276,13 @@ export const productTemplates: CustomComponentTemplate[] = [
     summary: "External DroneCAN industrial-grade RM3100 compass.",
     properties: {
       model: "DroneCAN RM3100",
+      interface: "DroneCAN",
       external: true,
       specManufacturer: "Holybro",
-      specModel: "H-RTK NEO-F9P RM3100",
-      specDatasheetUrl: "https://docs.holybro.com/gps-and-rtk-system/h-rtk-neo-f9p-series-rm3100-compass/specification",
-      specNotes: "Use as an external compass away from high-current wiring. The manufacturer documents DroneCAN and UART variants; select the interface and port wiring that match the installed unit."
+      specModel: "DroneCAN RM3100 Compass",
+      specDatasheetUrl: "https://docs.holybro.com/peripherals/rm3100-compass-dronecan",
+      specCheckedDate: "2026-10-16",
+      specNotes: "Standalone external compass with DroneCAN output and 4-pin JST-GH 1.25 connector; this is not the H-RTK NEO-F9P GNSS assembly. Position away from motors and high-current wiring. Enable the matching ArduPilot CAN driver and calibrate the compass after installation."
     }
   },
   {

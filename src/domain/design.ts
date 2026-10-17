@@ -172,6 +172,13 @@ export interface SimulationSettings {
   batteryCriticalPercent: number;
   batteryFailsafeAction: "Warn" | "Land" | "RTL" | "SmartRTL" | "Hold";
   batteryCriticalAction: "Land" | "RTL" | "SmartRTL" | "Hold" | "Terminate";
+  /** Home-centred circular geofence; disabled leaves FENCE_* parameters out of exports. */
+  fenceEnabled?: boolean;
+  fenceRadiusM?: number;
+  fenceAltMaxM?: number;
+  fenceMarginM?: number;
+  fenceAction?: FenceAction;
+  survey?: SurveyPlanSettings;
   swarmCount: number;
   swarmLayout: "line" | "grid" | "circle";
   swarmSpacingM: number;
@@ -179,6 +186,31 @@ export interface SimulationSettings {
   gcsPort: number;
   gcsTargets: GcsTargetSettings[];
   gcsTcpPort?: number;
+}
+
+export type FenceAction = "Report" | "RTL" | "Land" | "SmartRTL" | "Brake" | "Hold" | "Guided";
+
+/** Rectangular photo survey; north/east offsets place the area centre relative to home. */
+export interface SurveyPlanSettings {
+  originLat: number;
+  originLon: number;
+  offsetNorthM: number;
+  offsetEastM: number;
+  areaWidthM: number;
+  areaLengthM: number;
+  /** Bearing of the flight lines, degrees clockwise from north. */
+  headingDeg: number;
+  altitudeM: number;
+  speedMps: number;
+  frontOverlapPercent: number;
+  sideOverlapPercent: number;
+  cameraPreset: string;
+  sensorWidthMm: number;
+  sensorHeightMm: number;
+  focalLengthMm: number;
+  imageWidthPx: number;
+  imageHeightPx: number;
+  minTriggerIntervalS: number;
 }
 
 export interface ThreeWorkspaceSettings {

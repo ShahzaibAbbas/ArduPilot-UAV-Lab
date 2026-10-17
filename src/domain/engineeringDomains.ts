@@ -1,7 +1,7 @@
 import type { DesignEdge, DesignNode, SignalKind, SimulationSettings } from "./design";
 import { componentCatalog } from "./componentCatalog";
 import { batteryMetrics } from "../../server/batteryModel.js";
-import { batteryHardwareIssues, componentCompatibilityMessage, componentHasControllerDataPath, connectionConflictIssues, expectedMotorCount, unconnectedRequiredPorts, validDesignConnections } from "./validators";
+import { batteryHardwareIssues, componentConnectionMessage, componentHasControllerDataPath, connectionConflictIssues, expectedMotorCount, unconnectedRequiredPorts, validDesignConnections } from "./validators";
 
 export type EngineeringDomainId =
   | "electrical-power"
@@ -197,7 +197,7 @@ function connectionProblem(edge: DesignEdge, nodesById: ReadonlyMap<string, Desi
   if (!sourcePort || !targetPort) return `${location}: a port is not defined.`;
   if (sourcePort.direction !== "output" || targetPort.direction !== "input") return `${location}: connect an output to an input.`;
   if (sourcePort.kind !== targetPort.kind) return `${location}: ${sourcePort.kind} and ${targetPort.kind} signals do not match.`;
-  const incompatible = componentCompatibilityMessage(source.data.componentType, target.data.componentType, edge.sourceHandle, edge.targetHandle);
+  const incompatible = componentConnectionMessage(source, target, edge.sourceHandle, edge.targetHandle);
   return incompatible ? `${location}: ${incompatible}` : undefined;
 }
 

@@ -18,7 +18,7 @@ const endpointKey = ({ host, port }) => `${host}:${port}`;
 const settingError = (message) => Object.assign(new Error(message), { statusCode: 400 });
 // MAV_TYPE_GCS heartbeats identify Mission Planner, QGroundControl, and MAVProxy links.
 const isGcsHeartbeat = (packet) => packet.msgid === 0 && packet.checksumStatus === "valid" && packet.payload[4] === 6;
-const isVehicleHeartbeat = (packet) => packet.msgid === 0 && packet.sysid > 0 && packet.payload[5] === 3 && packet.payload[4] !== 6;
+const isVehicleHeartbeat = (packet) => packet.msgid === 0 && packet.checksumStatus === "valid" && packet.sysid > 0 && packet.payload[5] === 3 && packet.payload[4] !== 6;
 const isLoopback = (host) => /^127\./.test(host);
 const gcsIdentity = (packet) => ({ sysid: packet.sysid, compid: packet.compid, lastHeartbeatAt: new Date().toISOString() });
 

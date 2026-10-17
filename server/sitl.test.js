@@ -150,6 +150,69 @@ function parameterMap(design) {
     .map((line) => { const [key, value] = line.split(","); return [key, Number(value)]; }));
 }
 
+function sensorDesign(sensors) {
+  const design = batteryDesign();
+  design.nodes.push(...sensors.map(([componentType, properties], index) => ({
+    id: `sensor-${index}`, data: { componentType, label: `Sensor ${index + 1}`, properties }
+  })));
+  return design;
+}
+
+test("hardware GPS exports follow each receiver interface and explain the current parameter names", () => {
+  const design = sensorDesign([["gps", { interface: "UART" }], ["gps", { interface: "DroneCAN", model: "Here3 DroneCAN" }]]);
+  const content = generateParamContent(design);
+  const parameters = parameterMap(design);
+  assert.equal(parameters.get("GPS1_TYPE"), 1);
+  assert.equal(parameters.get("GPS2_TYPE"), 9);
+  assert.equal(parameters.has("GPS_TYPE"), false);
+  assert.equal(parameters.has("GPS_TYPE2"), false);
+  assert.equal(parameters.get("CAN_P1_DRIVER"), 1);
+  assert.equal(parameters.get("CAN_D1_PROTOCOL"), 1);
+  assert.match(content, /assum[^\n]*CAN1|CAN1[^\n]*assum/i);
+  assert.match(content, /GPS_TYPE.*4\.5|4\.5.*GPS_TYPE/);
+  const explanations = generateParamExplanation(design);
+  for (const parameter of ["GPS1_TYPE", "GPS2_TYPE", "CAN_P1_DRIVER", "CAN_D1_PROTOCOL"]) {
+    assert.equal(Number(explanations.find((item) => item.parameter === parameter).value), parameters.get(parameter));
+  }
+  assert.match(explanations.find((item) => item.parameter === "GPS2_TYPE").reason, /DroneCAN/);
+  assert.match(explanations.find((item) => item.parameter === "CAN_P1_DRIVER").reason, /assum/i);
+});
+
+test("missing GPS interface keeps serial auto detection, and absence disables the first GPS", () => {
+  const serial = parameterMap(sensorDesign([["gps", {}]]));
+  assert.equal(serial.get("GPS1_TYPE"), 1);
+  assert.equal(serial.has("CAN_P1_DRIVER"), false);
+  assert.equal(parameterMap(batteryDesign()).get("GPS1_TYPE"), 0);
+});
+
+test("unsupported GPS instance counts fail instead of silently omitting a receiver", () => {
+  const design = sensorDesign([["gps", {}], ["gps", {}], ["gps", {}]]);
+  assert.throws(() => generateParamContent(design), (error) => error.statusCode === 400 && /at most two receivers/.test(error.message));
+  assert.throws(() => generateParamExplanation(design), { statusCode: 400 });
+});
+
+test("SITL GPS uses the simulated serial backend without inheriting hardware CAN drivers", () => {
+  const design = sensorDesign([["gps", { interface: "DroneCAN", model: "Here3 DroneCAN" }]]);
+  assert.equal(parameterMap(design).get("GPS1_TYPE"), 9);
+  const simulation = generateSitlParamContent(design);
+  assert.match(simulation, /^GPS1_TYPE,1$/m);
+  assert.doesNotMatch(simulation, /^CAN_[PD]\d_/m);
+  assert.match(simulation, /simulated.*GPS|GPS.*simulated/i);
+});
+
+test("DroneCAN compass and optical flow exports enable their bus and the correct flow driver", () => {
+  for (const type of ["compass", "optical-flow"]) {
+    const design = sensorDesign([[type, { interface: "DroneCAN" }]]);
+    const parameters = parameterMap(design);
+    assert.equal(parameters.get("CAN_P1_DRIVER"), 1);
+    assert.equal(parameters.get("CAN_D1_PROTOCOL"), 1);
+    if (type === "optical-flow") {
+      assert.equal(parameters.get("FLOW_TYPE"), 6);
+      assert.equal(generateParamExplanation(design).find((item) => item.parameter === "FLOW_TYPE").value, "6");
+    }
+  }
+});
+
 test("battery parameter exports preserve legacy LiPo values and describe remaining capacity correctly", () => {
   const design = batteryDesign({ cells: 4, capacityMah: 5200, cRating: 35 });
   const parameters = parameterMap(design);
@@ -271,4 +334,22 @@ test("invalid reserve thresholds fail exports instead of silently clamping the f
   const design = batteryDesign({}, { batteryLowPercent: 90, batteryCriticalPercent: 15 });
   assert.equal(parameterMap(design).get("BATT_LOW_MAH"), 4680);
   assert.equal(parameterMap(design).get("BATT_CRT_MAH"), 780);
+});
+
+test("enabled geofence adds FENCE_* starters to hardware and SITL exports with matching explanations", () => {
+  assert.equal(generateParamContent(batteryDesign()).includes("FENCE_"), false);
+  const design = batteryDesign({}, { fenceEnabled: true, fenceRadiusM: 250, fenceAltMaxM: 90, fenceAction: "SmartRTL" });
+  const parameters = parameterMap(design);
+  assert.equal(parameters.get("FENCE_ENABLE"), 1);
+  assert.equal(parameters.get("FENCE_TYPE"), 3);
+  assert.equal(parameters.get("FENCE_ACTION"), 3);
+  assert.equal(parameters.get("FENCE_RADIUS"), 250);
+  assert.equal(parameters.get("FENCE_ALT_MAX"), 90);
+  assert.match(generateSitlParamContent(design), /\nFENCE_RADIUS,250\n/);
+  const explanations = generateParamExplanation(design);
+  for (const parameter of ["FENCE_ENABLE", "FENCE_TYPE", "FENCE_ACTION", "FENCE_RADIUS", "FENCE_ALT_MAX", "FENCE_MARGIN"]) {
+    assert.equal(Number(explanations.find((item) => item.parameter === parameter).value), parameters.get(parameter), parameter);
+  }
+  const invalid = batteryDesign({}, { fenceEnabled: true, fenceRadiusM: 5 });
+  assert.throws(() => generateParamContent(invalid), (error) => error.statusCode === 400 && /Fence radius/.test(error.message));
 });

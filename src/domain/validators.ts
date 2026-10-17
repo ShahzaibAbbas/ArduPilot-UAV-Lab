@@ -2,6 +2,7 @@ import type { DesignEdge, DesignNode, SignalKind, SimulationSettings } from "./d
 import { componentCatalog, getPort } from "./componentCatalog";
 import { airframeLabel, propulsionMotorCountForFrame } from "./airframes";
 import { batteryMetrics } from "../../server/batteryModel.js";
+import { fenceHasAltitude, fenceSettings } from "../../server/geofence.js";
 
 export type ValidationSeverity = "error" | "warning" | "info";
 
@@ -21,25 +22,32 @@ export interface ValidationResult {
   counts: Record<ValidationSeverity, number>;
 }
 
+/** Reachability over already validated power connections. */
+export function reachablePowerNodeIds(startIds: readonly string[], nodes: readonly DesignNode[], edges: readonly DesignEdge[], reverse = false): Set<string> {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const reached = new Set(startIds);
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const edge of edges) {
+      const from = reverse ? edge.target : edge.source;
+      const to = reverse ? edge.source : edge.target;
+      if (!reached.has(from) || reached.has(to)) continue;
+      const source = byId.get(edge.source);
+      const target = byId.get(edge.target);
+      if (!source || !target || getPort(source.data.componentType, edge.sourceHandle)?.kind !== "power" || getPort(target.data.componentType, edge.targetHandle)?.kind !== "power") continue;
+      reached.add(to);
+      changed = true;
+    }
+  }
+  return reached;
+}
+
 /** Compare each pack only with hardware on its own valid power path. */
 export function batteryHardwareIssues(nodes: readonly DesignNode[], edges: readonly DesignEdge[]): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
-  const byId = new Map(nodes.map((node) => [node.id, node]));
   for (const battery of nodes.filter((node) => node.data.componentType === "battery")) {
     const metrics = batteryMetrics(battery.data.properties);
-    const reached = new Set([battery.id]);
-    const queue = [battery.id];
-    while (queue.length) {
-      const sourceId = queue.shift()!;
-      for (const edge of edges) {
-        if (edge.source !== sourceId || reached.has(edge.target)) continue;
-        const source = byId.get(edge.source);
-        const target = byId.get(edge.target);
-        if (!source || !target || getPort(source.data.componentType, edge.sourceHandle)?.kind !== "power" || getPort(target.data.componentType, edge.targetHandle)?.kind !== "power") continue;
-        reached.add(target.id);
-        queue.push(target.id);
-      }
-    }
+    const reached = reachablePowerNodeIds([battery.id], nodes, edges);
     const supplied = nodes.filter((node) => reached.has(node.id));
     for (const device of supplied) {
       const type = device.data.componentType;
@@ -64,6 +72,22 @@ export function batteryHardwareIssues(nodes: readonly DesignNode[], edges: reado
     }, 0);
     if (metrics.continuousCurrentA > 0 && explicitEscCurrent > metrics.continuousCurrentA * 1.1) {
       issues.push({ id: `battery-${battery.id}-propulsion-current`, severity: "warning", title: "Battery current margin is low", message: `${battery.data.label} is rated ${metrics.continuousCurrentA.toFixed(1)} A continuous while connected ESCs total ${explicitEscCurrent.toFixed(1)} A. Check measured propulsion current, duty cycle, wiring, and thermal margin.`, nodeIds: [battery.id, ...escs.map((esc) => esc.id)] });
+    }
+    for (const module of supplied.filter((node) => node.data.componentType === "power-module")) {
+      const downstream = reachablePowerNodeIds([module.id], nodes, edges);
+      const moduleEscs = escs.filter((esc) => downstream.has(esc.id));
+      const moduleLimit = Number(module.data.properties.maxAmps);
+      const downstreamRatings = moduleEscs.reduce((sum, esc) => {
+        const rating = Number(esc.data.properties.maxAmps);
+        return sum + (Number.isFinite(rating) ? Math.max(0, rating) : 0);
+      }, 0);
+      if (Number.isFinite(moduleLimit) && moduleLimit > 0 && downstreamRatings > moduleLimit) {
+        issues.push({
+          id: `power-module-${module.id}-propulsion-current`, severity: "warning", title: "Power module current review",
+          message: `${module.data.label} is rated ${moduleLimit} A continuous, while its downstream ESC ratings total ${downstreamRatings} A. ESC ratings are not measured draw; verify actual current and the module's connector, wiring, and burst limits before hardware use.`,
+          nodeIds: [module.id, ...moduleEscs.map((esc) => esc.id)]
+        });
+      }
     }
   }
   return issues;
@@ -175,8 +199,38 @@ export function componentCompatibilityMessage(
   return undefined;
 }
 
-function incompatibleConnectionMessage(source: DesignNode, target: DesignNode, edge: DesignEdge) {
-  return componentCompatibilityMessage(source.data.componentType, target.data.componentType, edge.sourceHandle, edge.targetHandle);
+/** A sensor's selected physical interface determines which data cable it can use. */
+export function configuredSensorSignal(node: DesignNode): SignalKind | undefined {
+  if (!["gps", "compass", "rangefinder", "airspeed-sensor", "optical-flow"].includes(node.data.componentType)) return undefined;
+  const configured = String(node.data.properties.interface ?? "").toLowerCase();
+  if (configured.includes("can")) return "can";
+  if (configured.includes("analog")) return "analog";
+  if (configured.includes("uart")) return "uart";
+  if (configured.includes("i2c")) return "i2c";
+  return undefined;
+}
+
+export function sensorInterfaceMessage(node: DesignNode, signal: SignalKind): string | undefined {
+  const configured = configuredSensorSignal(node);
+  if (configured && ["uart", "i2c", "can", "analog", "telemetry"].includes(signal) && configured !== signal) {
+    return `${node.data.label} is configured for ${String(node.data.properties.interface)}; use its ${configured.toUpperCase()} port instead of ${signal.toUpperCase()}.`;
+  }
+  return undefined;
+}
+
+export function componentConnectionMessage(source: DesignNode, target: DesignNode, sourceHandle?: string | null, targetHandle?: string | null) {
+  const sourcePort = getPort(source.data.componentType, sourceHandle);
+  const targetPort = getPort(target.data.componentType, targetHandle);
+  // Holybro PM07 uses analog telemetry; Pixhawk 5X/6X POWER ports use I2C.
+  // https://holybro.com/collections/power-modules-pdbs/products/pixhawk-4-power-module-pm07
+  const pm07 = [source.data.properties.specModel, source.data.properties.model].some((value) => /\bPM07\b/i.test(String(value ?? "")));
+  const digitalPowerBoard = /^Pixhawk\s+[56]X$/i.test(String(target.data.properties.board ?? "").trim());
+  if (source.data.componentType === "power-module" && pm07 && target.data.componentType === "flight-controller" && digitalPowerBoard && sourcePort?.kind === "analog" && targetPort?.kind === "analog") {
+    return `${target.data.properties.board} requires digital power sensing; ${source.data.label} (PM07) provides analog telemetry. Select a compatible digital power module and interface.`;
+  }
+  return componentCompatibilityMessage(source.data.componentType, target.data.componentType, sourceHandle, targetHandle) ??
+    (sourcePort && sensorInterfaceMessage(source, sourcePort.kind)) ??
+    (targetPort && sensorInterfaceMessage(target, targetPort.kind));
 }
 
 function compatibleDesignConnections(nodes: readonly DesignNode[], edges: readonly DesignEdge[]): DesignEdge[] {
@@ -188,7 +242,7 @@ function compatibleDesignConnections(nodes: readonly DesignNode[], edges: readon
     const sourcePort = getPort(source.data.componentType, edge.sourceHandle);
     const targetPort = getPort(target.data.componentType, edge.targetHandle);
     return sourcePort?.direction === "output" && targetPort?.direction === "input" &&
-      sourcePort.kind === targetPort.kind && !incompatibleConnectionMessage(source, target, edge);
+      sourcePort.kind === targetPort.kind && !componentConnectionMessage(source, target, edge.sourceHandle, edge.targetHandle);
   });
 }
 
@@ -278,7 +332,7 @@ export function componentHasControllerDataPath(node: DesignNode, edges: readonly
         const targetPort = getPort(target.data.componentType, edge.targetHandle);
         if (sourcePort?.kind !== kind || targetPort?.kind !== kind ||
           sourcePort.direction !== "output" || targetPort.direction !== "input" ||
-          incompatibleConnectionMessage(source, target, edge)) continue;
+          componentConnectionMessage(source, target, edge.sourceHandle, edge.targetHandle)) continue;
         const nextId = reached.has(edge.source) ? edge.target : reached.has(edge.target) ? edge.source : undefined;
         if (!nextId || reached.has(nextId)) continue;
         const next = nodesById.get(nextId);
@@ -371,12 +425,14 @@ export function validateDesign(
       });
     }
 
-    const incompatibleMessage = incompatibleConnectionMessage(source, target, edge);
+    const incompatibleMessage = componentConnectionMessage(source, target, edge.sourceHandle, edge.targetHandle);
     if (incompatibleMessage) {
+      const interfaceMismatch = sensorInterfaceMessage(source, sourcePort.kind) ?? sensorInterfaceMessage(target, targetPort.kind);
+      const propulsionMismatch = componentCompatibilityMessage(source.data.componentType, target.data.componentType, edge.sourceHandle, edge.targetHandle);
       issues.push({
         id: `edge-${edge.id}-component-compatibility`,
         severity: "error",
-        title: "Incompatible propulsion connection",
+        title: interfaceMismatch ? "Sensor interface mismatch" : propulsionMismatch ? "Incompatible propulsion connection" : "Power monitor interface mismatch",
         message: incompatibleMessage,
         nodeIds: [source.id, target.id],
         edgeIds: [edge.id]
@@ -481,6 +537,30 @@ export function validateDesign(
       title: "Low battery action only warns",
       message: "The low-battery test scenario should use Land, RTL, or SmartRTL to exercise an automated failsafe response."
     });
+  }
+
+  const fence = fenceSettings(settings);
+  if (fence.enabled) {
+    for (const problem of fence.issues) {
+      issues.push({ id: `fence-${problem.key}-invalid`, severity: "error", title: "Geofence setting invalid", message: problem.message });
+    }
+    const missionAltitudeM = Number(settings.missionAltitudeM);
+    if (!fence.issues.length && fenceHasAltitude(settings.vehicle) && Number.isFinite(missionAltitudeM) && missionAltitudeM > fence.altMaxM - fence.marginM) {
+      issues.push({
+        id: "fence-ceiling-below-mission",
+        severity: "warning",
+        title: "Geofence ceiling below mission altitude",
+        message: `The ${missionAltitudeM} m mission altitude reaches the ${fence.altMaxM} m fence ceiling less its ${fence.marginM} m margin. Raise the ceiling or lower the mission.`
+      });
+    }
+    if (settings.testScenario === "gps-denied") {
+      issues.push({
+        id: "fence-gps-denied",
+        severity: "warning",
+        title: "Geofence needs a position estimate",
+        message: "ArduPilot will not arm with a circular fence until it has a position estimate. Confirm the GPS-denied setup provides one, or disable the fence for this test."
+      });
+    }
   }
 
   if (batteries.length > 0 && powerModules.length > 0 && !hasSignalPath(edges, nodes, "battery", "power-module", "power")) {

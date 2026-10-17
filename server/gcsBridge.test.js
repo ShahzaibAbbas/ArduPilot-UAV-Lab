@@ -266,6 +266,22 @@ test("an endpoint that later sends a vehicle heartbeat stops being treated as a 
   await bridge.stop();
 });
 
+test("a corrupt vehicle heartbeat cannot unregister a dynamic ground station", async () => {
+  const bridge = new GcsBridge({ parse: parseMavlinkDatagram, sendUdp: async () => undefined, trace: () => undefined });
+  bridge.state.active = true;
+  const endpoint = { address: "127.0.0.1", port: 17000 };
+  bridge.receive(parseMavlinkDatagram(gcsHeartbeatFrame())[0], endpoint);
+  const corrupted = frame();
+  corrupted[10] ^= 1;
+  const packet = parseMavlinkDatagram(corrupted)[0];
+  assert.equal(packet.checksumStatus, "invalid");
+  bridge.receive(packet, endpoint);
+  assert.equal(bridge.state.outputs.filter((output) => output.dynamic).length, 1);
+  assert.equal(bridge.state.upstream, undefined);
+  assert.equal(bridge.state.droppedFrames, 2); // No upstream for the original GCS heartbeat, then bad CRC.
+  await bridge.stop();
+});
+
 test("a SITL relaunch keeps the TCP ground station connected and pins the new simulator immediately", async (t) => {
   const f = await fixture(t);
   const tcp = await f.connect();

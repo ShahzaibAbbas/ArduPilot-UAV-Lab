@@ -1,6 +1,6 @@
 import type { DesignEdge, DesignNode, SignalKind, SimulationSettings } from "./design";
 import { componentCatalog } from "./componentCatalog";
-import { componentHasControllerDataPath, expectedMotorCount, validDesignConnections } from "./validators";
+import { componentHasControllerDataPath, configuredSensorSignal, expectedMotorCount, validDesignConnections } from "./validators";
 
 export interface AutoWireSuggestion {
   id: string;
@@ -147,11 +147,10 @@ export function autoWireSuggestions(nodes: DesignNode[], edges: DesignEdge[], se
     }
   };
   for (const node of knownNodes) {
-    const configured = String(node.data.properties.interface ?? "").toLowerCase();
-    const configuredKind: SignalKind = configured.includes("can") ? "can" : configured.includes("analog") ? "analog" : configured.includes("uart") ? "uart" : "i2c";
+    const configuredKind = configuredSensorSignal(node);
     const preferences: Record<string, SignalKind[]> = {
-      gps: ["uart"], compass: ["i2c"], rangefinder: ["uart", "i2c"], "rc-receiver": ["uart"],
-      "optical-flow": [configuredKind], "airspeed-sensor": [configuredKind],
+      gps: [configuredKind ?? "uart"], compass: [configuredKind ?? "i2c"], rangefinder: configuredKind ? [configuredKind] : ["uart", "i2c"], "rc-receiver": ["uart"],
+      "optical-flow": [configuredKind ?? "i2c"], "airspeed-sensor": [configuredKind ?? "i2c"],
       "telemetry-radio": ["uart"], "virtual-telemetry": ["uart"], "companion-computer": ["uart", "can"], "adsb-remote-id": ["uart", "can"]
     };
     if (preferences[node.data.componentType]) connectData(node, preferences[node.data.componentType]);

@@ -1,8 +1,8 @@
-import { Activity, Boxes, Cable, CircuitBoard, FileJson, FolderOpen, Gauge, GitCompareArrows, MapPin, Play, Radio, ScanLine, ScrollText, Search, Settings2, ShieldCheck, Terminal, X, type LucideIcon } from "lucide-react";
+import { Activity, Boxes, Cable, CircuitBoard, FileJson, FolderOpen, Gauge, GitCompareArrows, Grid3x3, MapPin, Play, Radio, ScanLine, ScrollText, Search, Settings2, ShieldCheck, Terminal, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { LabRunbook, type WorkflowStage } from "./LabWorkspaceChrome";
 
-export type WorkbenchTab = "inspector" | "validation" | "simulation" | "mission" | "telemetry" | "firmware" | "trace" | "logs" | "terminal" | "performance" | "bom" | "params" | "compare" | "connections" | "files";
+export type WorkbenchTab = "inspector" | "validation" | "simulation" | "mission" | "survey" | "telemetry" | "firmware" | "trace" | "logs" | "terminal" | "performance" | "bom" | "params" | "compare" | "connections" | "files";
 
 export const workbenchToolLabels: Record<WorkbenchTab, string> = {
   inspector: "Inspect",
@@ -11,6 +11,7 @@ export const workbenchToolLabels: Record<WorkbenchTab, string> = {
   bom: "BOM",
   simulation: "SITL",
   mission: "Mission",
+  survey: "Survey",
   telemetry: "Live",
   firmware: "Firmware",
   trace: "Trace",
@@ -32,6 +33,7 @@ const groups: Array<{ label: string; items: Array<{ id: WorkbenchTab; label: str
   { label: "SIMULATE & CONNECT", items: [
     { id: "simulation", label: "SITL", icon: Play },
     { id: "mission", label: "Mission", icon: MapPin },
+    { id: "survey", label: "Survey", icon: Grid3x3 },
     { id: "telemetry", label: "Live", icon: Radio },
     { id: "firmware", label: "Firmware", icon: CircuitBoard },
     { id: "trace", label: "Trace", icon: ScanLine }
@@ -121,7 +123,7 @@ export function WorkbenchNavigation({ activeTab, onSelect, onOpenLibrary, active
     </div>
     <nav aria-label="Workspace tools">{filteredGroups.map((group) => <section className="navigation-group" key={group.label}>
       <h2>{group.label}</h2>
-      {group.items.map(({ id, label, icon: Icon }) => <button key={id} type="button" title={label} aria-current={activeTab === id ? "page" : undefined} className={activeTab === id ? "active" : ""} onClick={() => selectTool(id, mobile)}>
+      {group.items.map(({ id, label, icon: Icon }) => <button key={id} type="button" title={label} aria-controls="workspace-inspector" aria-current={activeTab === id ? "page" : undefined} className={activeTab === id ? "active" : ""} onClick={() => selectTool(id, mobile)}>
         <Icon size={16} aria-hidden="true" /><span>{label}</span>{id === "telemetry" && connected ? <i className="connection-dot" role="img" aria-label="Listener active" /> : null}
       </button>)}
     </section>)}</nav>

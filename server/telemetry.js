@@ -556,7 +556,9 @@ export function parseMavlinkDatagram(buffer) {
       payload,
       frame: buffer.subarray(offset, offset + frameLength)
     });
-    offset += frameLength;
+    // A corrupt length may overlap the next valid frame. Keep the rejected
+    // candidate in the trace, but do not trust its framing when searching on.
+    offset += checksumStatus === "invalid" ? 1 : frameLength;
   }
 
   return packets;
@@ -1103,7 +1105,11 @@ function findVehicle(sysid, compid) {
   if (compid) {
     return candidates.find((vehicle) => vehicle.compid === compid);
   }
-  return candidates.find((vehicle) => vehicle.heartbeat) ?? candidates[0];
+  // Components share a system ID: cameras and companion computers also emit
+  // heartbeats. MAV_AUTOPILOT_INVALID (8) identifies those peripheral heartbeats;
+  // use the flight controller before falling back to other discovered sources.
+  return candidates.find((vehicle) => vehicle.heartbeat && vehicle.heartbeat.autopilot !== 8)
+    ?? candidates.find((vehicle) => vehicle.heartbeat) ?? candidates[0];
 }
 
 function queueListenerTransition(action) {

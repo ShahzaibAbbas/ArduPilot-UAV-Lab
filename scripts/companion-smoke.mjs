@@ -31,7 +31,7 @@ await page.route("**/api/companion-vm**", async (route) => {
 
 try {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
-  for (const [selector, expected] of [[".lab-topbar", 68], [".lab-evidence", 76]]) {
+  for (const [selector, expected] of [[".lab-topbar", 48], [".lab-evidence", 64]]) {
     const bounds = await page.locator(selector).boundingBox();
     assert.ok(bounds && Math.abs(bounds.height - expected) < 1, `${selector} height must be ${expected}px`);
   }
@@ -40,7 +40,7 @@ try {
   for (const domain of await domains.all()) {
     assert.equal(await domain.isVisible(), true);
     const bounds = await domain.boundingBox();
-    assert.ok(bounds && bounds.height >= 52, "Engineering domain controls must remain readable");
+    assert.ok(bounds && bounds.height >= 30, "Engineering domain controls must remain readable");
   }
   await page.getByRole("button", { name: "Component library", exact: true }).click();
   const library = page.getByRole("complementary", { name: "Component library" });

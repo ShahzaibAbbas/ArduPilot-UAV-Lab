@@ -11,6 +11,7 @@ export const productSpecProperties: ComponentPropertyDefinition[] = [
   { key: "specModel", label: "Model / SKU", type: "text", defaultValue: "" },
   { key: "specPartNumber", label: "Part number", type: "text", defaultValue: "" },
   { key: "specDatasheetUrl", label: "Datasheet URL", type: "text", defaultValue: "" },
+  { key: "specCheckedDate", label: "Source checked (YYYY-MM-DD)", type: "text", defaultValue: "" },
   { key: "specMassG", label: "Unit mass", type: "number", defaultValue: 0, min: 0, max: 100000, unit: "g" },
   { key: "specUnitCostUsd", label: "Unit cost", type: "number", defaultValue: 0, min: 0, max: 1000000, unit: "USD" },
   { key: "specNotes", label: "Spec notes", type: "text", defaultValue: "" }
@@ -115,7 +116,8 @@ export const componentCatalog: ComponentDefinition[] = [
       { key: "maxAmps", label: "Continuous current", type: "number", defaultValue: 90, min: 5, max: 300, unit: "A" },
       { key: "peakAmps", label: "Burst current", type: "number", defaultValue: 140, min: 5, max: 500, unit: "A" },
       { key: "inputCellsMax", label: "Maximum battery cells", type: "number", defaultValue: 14, min: 2, max: 24, unit: "S" },
-      { key: "regulatedVoltage", label: "Regulator", type: "number", defaultValue: 5.2, min: 4.8, max: 12, unit: "V" }
+      { key: "regulatedVoltage", label: "Regulator", type: "number", defaultValue: 5.2, min: 4.8, max: 12, unit: "V" },
+      { key: "regulatedMaxAmps", label: "Regulator maximum (0 = unknown)", type: "number", defaultValue: 0, min: 0, max: 100, unit: "A" }
     ]
   },
   {
@@ -147,7 +149,8 @@ export const componentCatalog: ComponentDefinition[] = [
       { key: "continuousCurrentA", label: "Continuous current", type: "number", defaultValue: 120, min: 5, max: 1000, unit: "A" },
       { key: "peakCurrentA", label: "Peak current", type: "number", defaultValue: 180, min: 5, max: 1500, unit: "A" },
       { key: "protectedOutputs", label: "Protected outputs", type: "boolean", defaultValue: false },
-      { key: "auxVoltage", label: "Auxiliary rail", type: "select", defaultValue: "5 V", options: ["None", "5 V", "12 V", "5 V + 12 V"] }
+      { key: "auxVoltage", label: "Auxiliary rail", type: "select", defaultValue: "5 V", options: ["None", "5 V", "12 V", "5 V + 12 V"] },
+      { key: "auxCurrentA", label: "Auxiliary maximum (0 = unknown)", type: "number", defaultValue: 0, min: 0, max: 100, unit: "A" }
     ]
   },
   {
@@ -235,10 +238,12 @@ export const componentCatalog: ComponentDefinition[] = [
     icon: "MapPin",
     ports: [
       powerIn,
-      { id: "uart-out", label: "UART", kind: "uart", direction: "output" }
+      { id: "uart-out", label: "UART", kind: "uart", direction: "output" },
+      { id: "can-out", label: "CAN", kind: "can", direction: "output" }
     ],
     properties: [
-      { key: "model", label: "Model", type: "select", defaultValue: "u-blox M10", options: ["u-blox M10", "u-blox F9P RTK", "H-RTK F9P RTK", "Here3+ DroneCAN", "SITL GPS"] },
+      { key: "model", label: "Model", type: "select", defaultValue: "u-blox M10", options: ["u-blox M10", "u-blox F9P RTK", "H-RTK F9P RTK", "Here3 DroneCAN", "Here3+ DroneCAN", "SITL GPS"] },
+      { key: "interface", label: "Interface", type: "select", defaultValue: "UART", options: ["UART", "DroneCAN"] },
       { key: "rateHz", label: "Rate", type: "number", defaultValue: 5, min: 1, max: 25, unit: "Hz" }
     ]
   },
@@ -250,10 +255,12 @@ export const componentCatalog: ComponentDefinition[] = [
     icon: "Compass",
     ports: [
       powerIn,
-      { id: "i2c-out", label: "I2C", kind: "i2c", direction: "output" }
+      { id: "i2c-out", label: "I2C", kind: "i2c", direction: "output" },
+      { id: "can-out", label: "CAN", kind: "can", direction: "output" }
     ],
     properties: [
       { key: "model", label: "Model", type: "select", defaultValue: "RM3100", options: ["RM3100", "DroneCAN RM3100", "IST8310", "HMC5883", "SITL Compass"] },
+      { key: "interface", label: "Interface", type: "select", defaultValue: "I2C", options: ["I2C", "DroneCAN"] },
       { key: "external", label: "External", type: "boolean", defaultValue: true }
     ]
   },

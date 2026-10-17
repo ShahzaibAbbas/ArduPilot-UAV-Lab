@@ -7,6 +7,7 @@ import { airframeLabel, rotorCountForFrame, simulatorFrameForFrame, usesSimulato
 import { gcsBridgeOptions } from "./gcsBridge.js";
 import { runOwnedFile as execFileAsync } from "./processLifecycle.js";
 import { batteryMetrics } from "./batteryModel.js";
+import { fenceParameterEntries } from "./geofence.js";
 import { requireRuntimeDisplay, runtimeDisplayStatus } from "./runtimeDisplay.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -529,8 +530,41 @@ function airspeedTypeValue(sensor) {
 
 function opticalFlowTypeValue(sensor) {
   const interfaceName = String(getProperty(sensor, "interface", "I2C")).toLowerCase();
-  if (interfaceName.includes("can")) return 8;
+  if (interfaceName.includes("can")) return 6;
   return 1;
+}
+
+function usesDroneCan(sensor) {
+  return String(getProperty(sensor, "interface", "")).toLowerCase().includes("can");
+}
+
+function gpsAndCanStarterParameters(design, simulator = false) {
+  const receivers = design.nodes.filter((node) => node.data?.componentType === "gps");
+  if (receivers.length > 2) throw invalidSetting("GPS starter exports support at most two receivers. Review the target firmware before adding more GPS instances.");
+  const gpsParameters = (receivers.length ? receivers : [undefined]).map((receiver, index) => ({
+    parameter: `GPS${index + 1}_TYPE`,
+    value: String(!receiver ? 0 : !simulator && usesDroneCan(receiver) ? 9 : 1),
+    source: receiver?.data?.label ?? "GPS component count",
+    reason: `${!receiver ? "Disables the first GPS because the design has no GPS component."
+      : simulator ? "Uses AUTO detection for the simulated serial GPS, independent of the hardware receiver interface."
+        : usesDroneCan(receiver) ? "Selects the DroneCAN GPS driver for the receiver's CAN interface."
+          : "Uses AUTO detection for the receiver's serial UART interface."} ArduPilot 4.6+ uses GPS${index + 1}_TYPE; on 4.5 and earlier use ${index === 0 ? "GPS_TYPE" : "GPS_TYPE2"}.`
+  }));
+  const hasDroneCan = !simulator && design.nodes.some((node) =>
+    ["gps", "compass", "airspeed-sensor", "optical-flow"].includes(node.data?.componentType) && usesDroneCan(node));
+  if (hasDroneCan) {
+    gpsParameters.push(
+      {
+        parameter: "CAN_P1_DRIVER", value: "1", source: "DroneCAN interface",
+        reason: "Starter assumption: connect physical CAN1 to driver 1. The design's grouped CAN handle does not identify a physical port; verify the board wiring and reboot after changing CAN configuration."
+      },
+      {
+        parameter: "CAN_D1_PROTOCOL", value: "1", source: "DroneCAN interface",
+        reason: "Selects DroneCAN for driver 1 under the CAN1 starter assumption. Verify the actual port/driver mapping before applying these hardware parameters."
+      }
+    );
+  }
+  return gpsParameters;
 }
 
 function invalidSetting(message) {
@@ -589,14 +623,14 @@ function pwmTypeFor(protocol) {
   return 0;
 }
 
-export function generateParamContent(design) {
+function generateStarterParamContent(design, simulator = false) {
   const settings = design.settings ?? {};
   const battery = firstNode(design, "battery");
   const esc = firstNode(design, "esc");
   const airspeed = firstNode(design, "airspeed-sensor");
   const opticalFlow = firstNode(design, "optical-flow");
   const parachute = firstNode(design, "parachute");
-  const hasGps = nodeCount(design, "gps") > 0;
+  const gpsAndCan = gpsAndCanStarterParameters(design, simulator);
   const hasCompass = nodeCount(design, "compass") > 0;
   const hasRangefinder = nodeCount(design, "rangefinder") > 0;
   const motorCount = nodeCount(design, "motor");
@@ -621,6 +655,10 @@ export function generateParamContent(design) {
     "# Low/critical voltage thresholds are editable lab starters, separate from charger settings and manufacturer discharge cutoffs.",
     `# Battery continuous current planning limit: ${batterySpec.continuousCurrentA.toFixed(2)} A`,
     `# Battery failsafe actions for ${settings.vehicle || "ArduCopter"}: low ${lowAction.action}; critical ${criticalAction.action}${lowAction.legacyAlias || criticalAction.legacyAlias ? " (legacy Rover Land selection maps to Hold)" : ""}`,
+    "# GPS names target ArduPilot 4.6+: on 4.5 and earlier rename GPS1_TYPE to GPS_TYPE and GPS2_TYPE to GPS_TYPE2.",
+    ...(simulator ? ["# GPS uses the simulated serial backend; hardware CAN interface settings are excluded."]
+      : gpsAndCan.some((entry) => entry.parameter === "CAN_P1_DRIVER")
+        ? ["# DroneCAN starter assumption: CAN1 uses driver 1. Verify the physical port/driver mapping and reboot after CAN changes."] : []),
     "",
     "BATT_MONITOR,4",
     `BATT_CAPACITY,${capacity}`,
@@ -631,7 +669,7 @@ export function generateParamContent(design) {
     `BATT_CRT_MAH,${criticalMah}`,
     `BATT_FS_CRT_ACT,${criticalAction.value}`,
     `MOT_PWM_TYPE,${pwmType}`,
-    `GPS_TYPE,${hasGps ? 1 : 0}`,
+    ...gpsAndCan.map((entry) => `${entry.parameter},${entry.value}`),
     `COMPASS_ENABLE,${hasCompass ? 1 : 0}`,
     `RNGFND1_TYPE,${hasRangefinder ? 25 : 0}`,
     "LOG_DISARMED,1"
@@ -665,12 +703,21 @@ export function generateParamContent(design) {
     );
   }
 
+  const fence = fenceParameterEntries(settings);
+  if (fence.length) {
+    lines.push("", "# Geofence starter settings: circle centred on home; altitudes are above home", ...fence.map((entry) => `${entry.parameter},${entry.value}`));
+  }
+
   return `${lines.join("\n")}\n`;
+}
+
+export function generateParamContent(design) {
+  return generateStarterParamContent(design);
 }
 
 /** Launch-only parameters; hardware exports must never inherit simulator state. */
 export function generateSitlParamContent(design) {
-  const hardware = generateParamContent(design);
+  const starter = generateStarterParamContent(design, true);
   const settings = design.settings ?? {};
   const battery = batteryForExport(firstNode(design, "battery"));
   const lines = [
@@ -683,7 +730,7 @@ export function generateSitlParamContent(design) {
   if ((settings.vehicle ?? "ArduCopter") === "ArduCopter" && settings.physicsBackend !== "json" && simulatorFrameForFrame(settings.frame || "quad-x") !== "heli") {
     lines.push(`SIM_FRM_BAT_VOLT,${batteryVoltageParameter(battery.fullVoltageV)}`, `SIM_FRM_BAT_CAP,${battery.capacityAh}`);
   }
-  return `${hardware}${lines.join("\n")}\n`;
+  return `${starter}${lines.join("\n")}\n`;
 }
 
 export function generateParamExplanation(design) {
@@ -753,12 +800,7 @@ export function generateParamExplanation(design) {
       source: esc?.data?.label ?? "ESC default",
       reason: "Selects the motor output protocol from the first ESC protocol property."
     },
-    {
-      parameter: "GPS_TYPE",
-      value: nodeCount(design, "gps") > 0 ? "1" : "0",
-      source: "GPS component count",
-      reason: "Enables the default simulated GPS driver when a GPS component exists."
-    },
+    ...gpsAndCanStarterParameters(design),
     {
       parameter: "COMPASS_ENABLE",
       value: nodeCount(design, "compass") > 0 ? "1" : "0",
@@ -842,6 +884,8 @@ export function generateParamExplanation(design) {
       }
     );
   }
+
+  explanations.push(...fenceParameterEntries(settings));
 
   return explanations;
 }

@@ -232,3 +232,40 @@ test("invalid reserve percentages are errors rather than silently approved setti
     assert.ok(validate(modified).issues.some((issue) => issue.id === "battery-failsafe-threshold-order" && issue.severity === "error"));
   }
 });
+
+test("PM07 analog telemetry is rejected on Pixhawk 6X while compatible boards keep their feed", () => {
+  const design = createStarterDesign();
+  const controller = design.nodes.find((node) => node.id === "fc-1");
+  const module = design.nodes.find((node) => node.id === "pm-1");
+  module.data.properties.specModel = "PM07 14S (factory XT60 wiring)";
+  controller.data.properties.board = "Pixhawk 6X";
+  const issue = validate(design).issues.find((item) => item.title === "Power monitor interface mismatch");
+  assert.ok(issue);
+  assert.deepEqual(issue.nodeIds, [module.id, controller.id]);
+  assert.deepEqual(issue.edgeIds, ["e-pm-fc-adc"]);
+  assert.match(issue.message, /requires digital power sensing/);
+  const valid = validDesignConnections(design.nodes, design.edges);
+  assert.ok(valid.some((edge) => edge.id === "e-pm-fc-power"), "Regulated supply remains usable independently of telemetry");
+  assert.equal(valid.some((edge) => edge.id === "e-pm-fc-adc"), false);
+  controller.data.properties.board = "Pixhawk 6C";
+  assert.equal(validate(design).issues.some((item) => item.title === "Power monitor interface mismatch"), false);
+});
+
+test("module current review follows its own downstream ESCs and excludes spare or avionics-only modules", () => {
+  const design = createStarterDesign();
+  const module = design.nodes.find((node) => node.id === "pm-1");
+  module.data.properties.maxAmps = 30;
+  assert.equal(validate(design).issues.some((issue) => issue.title === "Power module current review"), false, "ESCs on a sibling PDB branch do not flow through the module");
+  const spare = structuredClone(module);
+  spare.id = "spare-pm";
+  spare.data.properties.maxAmps = 1;
+  design.nodes.push(spare);
+  for (const edge of design.edges.filter((edge) => edge.target.startsWith("esc-") && edge.targetHandle === "power-in")) edge.source = module.id;
+  const issues = validate(design).issues.filter((issue) => issue.title === "Power module current review");
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].severity, "warning");
+  assert.deepEqual(issues[0].nodeIds, [module.id, "esc-1", "esc-2", "esc-3", "esc-4"]);
+  assert.match(issues[0].message, /30 A continuous.*ESC ratings are not measured draw/);
+  module.data.properties.maxAmps = 200;
+  assert.equal(validate(design).issues.some((issue) => issue.title === "Power module current review"), false);
+});

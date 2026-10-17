@@ -30,7 +30,13 @@ Run `npm test` and `npm run build` for automated verification; development check
 
 The **Mission** panel imports, uploads, downloads, and saves QGC WPL 110 routes. Browser imports and backend transfers share the same file validation, with a 2 MiB / 5,000-item limit. Single-point and stationary routes are accepted; local-coordinate routes retain their coordinates without inventing a global distance. A header-only empty mission is explicitly labeled because uploading it clears the vehicle route. **Use generated route** restores the design-based upload. Transfer controls lock while a request starts or sync runs, and delayed status responses cannot overwrite a newer transfer. Run `npm run test:mission` with the app running for isolated browser checks; all mission traffic in that check is synthetic.
 
+The **Survey** panel plans a rectangular photo survey for ArduCopter and ArduPlane designs. From the camera sensor, lens, altitude, and overlap it reports ground resolution, image footprint, line spacing, trigger distance, photo count, route length, and flight time compared with the design's endurance estimate. It previews the lawnmower route and generates a QGC WPL 110 mission with speed and distance-based camera triggering per line. **Use as mission route** hands the survey to the Mission panel for upload, and the panel flags a selected route that no longer matches the plan. Survey settings are saved with the workspace.
+
+The SITL panel's **Geofence** option adds a home-centred circle (plus an altitude ceiling for Copter and Plane) to the parameter exports as `FENCE_*` starters, using each vehicle's own breach-action values. Validation flags out-of-range values, a ceiling below the mission altitude, and GPS-denied tests that ArduPilot would refuse to arm; the Survey panel warns when a route crosses the fence. See [survey planner and geofence](docs/SURVEY_AND_GEOFENCE.md). With the app running, `npm run test:survey` checks the survey metrics, mission hand-off, stale-route notice, fence warning, and `FENCE_*` parameter explanation in the browser.
+
 Recent logic and reliability changes, verification commands, and remaining simulator integration work are recorded in [the logic update notes](docs/LOGIC_AND_RELIABILITY.md).
+
+The October 16 maintenance review corrects manufacturer component specifications, DroneCAN wiring and hardware parameter exports, MAVLink packet recovery and target selection, and launcher process ownership. See [maintenance changes and verification](docs/MAINTENANCE_2026-10-16.md) and the dated [component research](docs/COMPONENT_RESEARCH.md).
 
 ## Your first 10 minutes
 
@@ -112,7 +118,7 @@ chmod +x ./Launch-Ubuntu.sh
 ./Launch-Ubuntu.sh
 ```
 
-The launchers check for Node.js 18 or newer and npm, install Node.js through `winget` on Windows or Homebrew on macOS when available, create the local `data/` and `backups/` folders, install missing npm packages, and start the app. The Windows launcher opens a fullscreen ArduPilot UAV Lab browser app; move the cursor to the upper-right edge to reveal Minimize and Close. The Ubuntu launcher reports the exact `apt` commands if Node.js or npm is missing.
+The launchers require Node.js 22 or newer and npm, install Node.js through `winget` on Windows or Homebrew on macOS when available, create the local `data/` and `backups/` folders, install missing npm packages, and start the app. Node.js 24 LTS is recommended for new installations. The Windows launcher opens a fullscreen ArduPilot UAV Lab browser app; move the cursor to the upper-right edge to reveal Minimize and Close. The Ubuntu launcher reports installation guidance if Node.js or npm is missing. All launchers honor the configured ports; existing processes remain under their owner's control when a port is occupied.
 
 The API server watches the launcher process. Closing the launcher command window shuts down the server and any SITL or telemetry reader processes started by the app.
 

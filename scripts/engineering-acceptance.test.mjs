@@ -302,3 +302,57 @@ test("avionics loads contribute to battery draw even without propulsion", () => 
   const noBattery = buildPowerBudget(nodes.filter((node) => node.data.componentType !== "battery"), design.settings);
   assert.equal(noBattery.withinReserve, false);
 });
+
+test("sensor acceptance follows the configured physical interface and reports the wrong cable", () => {
+  const design = mission();
+  const gps = design.nodes.find((node) => node.id === "gps-1");
+  gps.data.properties.interface = "DroneCAN";
+  const cable = design.edges.find((edge) => edge.source === gps.id && edge.sourceHandle === "uart-out");
+  assert.ok(cable);
+  const invalid = check(design, "wiring-buses", "compatible-edges");
+  assert.equal(invalid.passed, false);
+  assert.ok(invalid.edgeIds.includes(cable.id));
+  assert.match(invalid.detail, /configured for DroneCAN.*CAN port instead of UART/);
+  assert.ok(check(design, "avionics-sensors", "sensor-links").nodeIds.includes(gps.id));
+  cable.sourceHandle = "can-out";
+  cable.targetHandle = "can-in";
+  assertRepaired(check(design, "wiring-buses", "compatible-edges"));
+  assertRepaired(check(design, "avionics-sensors", "sensor-links"));
+});
+
+test("a module limits the power budget only when installed in the propulsion supply path", () => {
+  const design = mission();
+  const nodes = design.nodes.filter((node) => ["battery", "fuse", "power-distribution-board", "power-module", "esc"].includes(node.data.componentType));
+  const module = nodes.find((node) => node.id === "pm-1");
+  Object.assign(module.data.properties, { maxAmps: 30, peakAmps: 60 });
+  const spare = structuredClone(module);
+  spare.id = "spare-pm";
+  spare.data.properties.maxAmps = 1;
+  spare.data.properties.peakAmps = 2;
+  nodes.unshift(spare);
+  const budget = (edges) => buildPowerBudget(nodes, design.settings, null, edges).rails.find((rail) => rail.id === "battery-bus");
+  assert.equal(budget(design.edges).continuousLimitA, 80, "A spare or an avionics branch module cannot constrain the sibling propulsion path");
+  const series = design.edges.map((edge) => edge.target.startsWith("esc-") && edge.targetHandle === "power-in" ? { ...edge, source: module.id } : edge);
+  const limited = budget(series);
+  assert.equal(limited.continuousLimitA, 30);
+  assert.equal(limited.peakLimitA, 60);
+  assert.equal(limited.withinReserve, false);
+});
+
+test("a regulated rail uses only an installed explicit current rating without invented peak capacity", () => {
+  const design = mission();
+  const nodes = design.nodes.filter((node) => ["battery", "power-module", "flight-controller"].includes(node.data.componentType));
+  const module = nodes.find((node) => node.id === "pm-1");
+  Object.assign(module.data.properties, { regulatedMaxAmps: 3, specNotes: "5.2 V / 3 A maximum output" });
+  const spare = structuredClone(module);
+  spare.id = "spare-pm";
+  spare.data.properties.regulatedMaxAmps = 0.5;
+  nodes.unshift(spare);
+  const edges = [wire("battery-module", "battery-1", "power-out", module.id, "power-in"), wire("module-controller", module.id, "power-out", "fc-1", "power-in")];
+  const rail = () => buildPowerBudget(nodes, design.settings, null, edges).rails.find((rail) => rail.id === "regulated-5v");
+  assert.equal(rail().continuousLimitA, 3);
+  assert.equal(rail().peakLimitA, 3);
+  delete module.data.properties.regulatedMaxAmps;
+  assert.equal(rail().continuousLimitA, 0, "Notes cannot substitute for a numeric current rating");
+  assert.equal(rail().withinReserve, false);
+});
