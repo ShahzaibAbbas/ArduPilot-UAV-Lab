@@ -1,6 +1,7 @@
 import type { DesignEdge, DesignNode, SignalKind, SimulationSettings } from "./design";
 import { componentCatalog } from "./componentCatalog";
 import { componentHasControllerDataPath, configuredSensorSignal, expectedMotorCount, validDesignConnections } from "./validators";
+import { supplyVoltageIssues } from "./integrationRules";
 
 export interface AutoWireSuggestion {
   id: string;
@@ -71,6 +72,9 @@ export function autoWireSuggestions(nodes: DesignNode[], edges: DesignEdge[], se
     const id = `${source.id}:${sourceHandle}->${target.id}:${targetHandle}`;
     const candidate: DesignEdge = { id, source: source.id, sourceHandle, target: target.id, targetHandle };
     if (!validDesignConnections(knownNodes, [candidate]).length) return false;
+    // Never propose a supply that puts battery or wrong-rail voltage on an input.
+    if (sourcePort.kind === "power" && supplyVoltageIssues(knownNodes, [...working, candidate])
+      .some((issue) => issue.severity === "error" && issue.edgeIds?.includes(id))) return false;
     suggestions.push({ id, title, sourceId: source.id, sourceHandle, targetId: target.id, targetHandle, signal: sourcePort.kind });
     working.push(candidate);
     occupied.add(targetKey);

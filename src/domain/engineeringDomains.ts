@@ -2,6 +2,7 @@ import type { DesignEdge, DesignNode, SignalKind, SimulationSettings } from "./d
 import { componentCatalog } from "./componentCatalog";
 import { batteryMetrics } from "../../server/batteryModel.js";
 import { batteryHardwareIssues, componentConnectionMessage, componentHasControllerDataPath, connectionConflictIssues, expectedMotorCount, unconnectedRequiredPorts, validDesignConnections } from "./validators";
+import { controllerSerialAllocations, harnessAmpacityIssues, powerLoopIssues, propellerClearanceIssues, propulsionMatchIssues, serialPortIssues, supplyVoltageIssues } from "./integrationRules";
 
 export type EngineeringDomainId =
   | "electrical-power"
@@ -96,11 +97,13 @@ const acceptance: Record<EngineeringDomainId, readonly EngineeringAcceptanceDefi
     { id: "compatible-edges", label: "Connections are compatible", description: "Explicit connections use matching signal types and directions.", severity: "error" },
     { id: "required-ports", label: "Required ports connected", description: "Every required input and output is wired.", severity: "error" },
     { id: "essential-buses", label: "Essential buses connected", description: "Installed navigation sensors have a data path to the controller.", severity: "warning" },
+    { id: "serial-capacity", label: "Serial ports allocated", description: "UART devices fit the controller's serial ports; supported receivers use the dedicated RC input.", severity: "error" },
     { id: "harness-defined", label: "Harness is documented", description: "Wiring is explicit or a harness component records build data.", severity: "info" }
   ],
   "mechanical-mounting": [
     { id: "airframe", label: "Airframe defined", description: "A dimensioned airframe anchors the assembly.", severity: "error" },
     { id: "propulsion-mounts", label: "Propulsion mounted", description: "Every motor has an airframe mounting path.", severity: "error" },
+    { id: "prop-clearance", label: "Propellers clear", description: "Adjacent multirotor propellers keep a tip gap on the frame wheelbase.", severity: "error" },
     { id: "payload-mounts", label: "Payloads retained", description: "Installed payloads and gimbals have mounting paths.", severity: "warning" },
     { id: "landing-provision", label: "Landing provision defined", description: "A frame-integrated or discrete landing arrangement is identified.", severity: "info" }
   ],
@@ -261,30 +264,33 @@ function electricalChecks(nodes: readonly DesignNode[], edges: readonly DesignEd
   const harnesses = nodesOf(nodes, "wiring-harness");
   const poweredNodes = reachableSignalNodes(batteries.map(({ id }) => id), edges, nodesById, "power");
   const poweredDistributors = distributors.filter((distributor) => poweredNodes.has(distributor.id));
-  const powerPathValid = poweredDistributors.length > 0;
+  const powerLoops = powerLoopIssues(nodes, edges);
+  const powerPathValid = poweredDistributors.length > 0 && powerLoops.length === 0;
   const unpoweredControllers = controllers.filter((controller) => !poweredNodes.has(controller.id));
   const controllerPowered = unpoweredControllers.length === 0;
   const poweredProtection = [...fuses, ...protectedDistributors].filter((device) => poweredNodes.has(device.id));
   const unratedHarnesses = harnesses.filter((harness) => propertyNumber(harness, "powerWireAwg") <= 0 || propertyNumber(harness, "maxCurrentA") <= 0);
-  const harnessRatingsValid = harnesses.length > 0 && unratedHarnesses.length === 0;
+  // Fuse coordination stays a validation review, like the module current review.
+  const harnessProblems = harnessAmpacityIssues(nodes);
+  const harnessRatingsValid = harnesses.length > 0 && unratedHarnesses.length === 0 && harnessProblems.length === 0;
   const batteryProblems = batteries.flatMap((battery) => {
     const errors = batteryMetrics(battery.data.properties).issues.filter((issue) => issue.severity === "error");
     return errors.length ? [{ battery, detail: `${battery.data.label} [${battery.id}]: ${errors.map((issue) => issue.message).join(" ")}` }] : [];
   });
   const unratedBatteries = batteryProblems.map(({ battery }) => battery);
   const unratedFuses = fuses.filter((fuse) => propertyNumber(fuse, "ratingAmps") <= 0 || propertyNumber(fuse, "voltageRating") <= 0);
-  const hardwareProblems = batteryHardwareIssues(nodes, edges).filter((issue) => issue.severity === "error");
+  const hardwareProblems = [...batteryHardwareIssues(nodes, edges), ...supplyVoltageIssues(nodes, edges)].filter((issue) => issue.severity === "error");
   const hardwareNodeIds = new Set(hardwareProblems.flatMap((issue) => issue.nodeIds ?? []));
   const unratedDevices = [...unratedBatteries, ...unratedFuses, ...nodes.filter((node) => hardwareNodeIds.has(node.id))];
   const ratingsValid = batteries.length > 0 && unratedDevices.length === 0;
 
   return [
     makeCheck("electrical-power", "energy-source", batteries.length > 0, batteries.length ? `${batteries.length} battery source(s) defined.` : "Add a rated battery.", batteries.map(({ id }) => id)),
-    makeCheck("electrical-power", "power-path", powerPathValid, powerPathValid ? `${poweredDistributors.length} distribution/sensing device(s) are downstream of the battery.` : distributors.length ? `Connect battery power to ${describeNodes(distributors)}.` : "Add a power module or distribution board.", distributors.map(({ id }) => id)),
+    makeCheck("electrical-power", "power-path", powerPathValid, powerPathValid ? `${poweredDistributors.length} distribution/sensing device(s) are downstream of the battery.` : powerLoops.length ? describeItems(powerLoops.map((issue) => issue.message)) : distributors.length ? `Connect battery power to ${describeNodes(distributors)}.` : "Add a power module or distribution board.", powerLoops.length ? powerLoops.flatMap((issue) => issue.nodeIds ?? []) : distributors.map(({ id }) => id), powerLoops.flatMap((issue) => issue.edgeIds ?? [])),
     makeCheck("electrical-power", "controller-power", controllers.length > 0 && controllerPowered, controllers.length === 0 ? "Add a flight controller." : controllerPowered ? "Every flight controller has a power feed." : `Connect a battery-fed power path to ${describeNodes(unpoweredControllers)} (power-in).`, unpoweredControllers.map(({ id }) => id)),
     makeCheck("electrical-power", "ratings", ratingsValid, ratingsValid ? "Battery specifications and connected hardware ratings are valid." : batteries.length === 0 ? "Add a rated battery." : describeItems([...batteryProblems.map(({ detail }) => detail), ...unratedFuses.map((fuse) => `${fuse.data.label} [${fuse.id}]: set positive current and voltage ratings.`), ...hardwareProblems.map((issue) => issue.message)]), unratedDevices.map(({ id }) => id)),
     makeCheck("electrical-power", "overcurrent-protection", poweredProtection.length > 0, poweredProtection.length ? `${poweredProtection.length} overcurrent protection device(s) are present in the battery power path.` : "Add a fuse or protected distribution board downstream of the battery.", [...fuses, ...protectedDistributors].map(({ id }) => id)),
-    makeCheck("electrical-power", "wire-rating", harnessRatingsValid, harnessRatingsValid ? `${harnesses.length} harness(es) document positive power-wire gauge and current ratings.` : harnesses.length ? `Set positive power-wire gauge and maximum current for ${describeNodes(unratedHarnesses)}.` : "Add a wiring harness with its power-wire gauge and maximum-current rating.", unratedHarnesses.map(({ id }) => id))
+    makeCheck("electrical-power", "wire-rating", harnessRatingsValid, harnessRatingsValid ? `${harnesses.length} harness(es) document positive power-wire gauge and current ratings within the wire's ampacity.` : unratedHarnesses.length ? `Set positive power-wire gauge and maximum current for ${describeNodes(unratedHarnesses)}.` : harnessProblems.length ? describeItems(harnessProblems.map((issue) => issue.message)) : "Add a wiring harness with its power-wire gauge and maximum-current rating.", [...unratedHarnesses.map(({ id }) => id), ...harnessProblems.flatMap((issue) => issue.nodeIds ?? [])], harnessProblems.flatMap((issue) => issue.edgeIds ?? []))
   ];
 }
 
@@ -301,11 +307,15 @@ function wiringChecks(nodes: readonly DesignNode[], edges: readonly DesignEdge[]
   const unlinkedSensors = sensors.filter((sensor) => !componentHasControllerDataPath(sensor, edges, nodesById));
   const harnesses = nodesOf(nodes, "wiring-harness");
   const wiringDocumented = edges.length > 0 || harnesses.length > 0;
+  const serialProblems = serialPortIssues(nodes, edges);
+  const allocationDetail = controllerSerialAllocations(nodes, edges).filter(({ profile }) => Number.isFinite(profile.serialPorts)).map(({ controller, profile, devices, rcInput }) =>
+    `${controller.data.label}: ${devices.length} of ${profile.serialPorts} serial ports used${devices.length ? ` (${devices.map((device) => device.data.label).join(", ")})` : ""}${rcInput ? `; ${rcInput.data.label} on the RC input` : ""}`);
 
   return [
     makeCheck("wiring-buses", "compatible-edges", invalidEdges.length === 0, invalidEdges.length ? describeItems([...new Set(invalidDetails)]) : "All explicit endpoints are directionally and electrically compatible.", invalidEdges.flatMap((edge) => [edge.source, edge.target]).filter((id) => nodesById.has(id)), invalidEdges.map(({ id }) => id)),
     makeCheck("wiring-buses", "required-ports", nodes.length > 0 && unconnectedRequired.length === 0, unconnectedRequired.length ? `${unconnectedRequired.length} required port(s) need a valid connection: ${describeItems(unconnectedRequired.map(({ detail }) => detail))}.` : nodes.length ? "All required ports are connected." : "Add components before assessing required ports.", unconnectedRequired.map(({ nodeId }) => nodeId)),
     makeCheck("wiring-buses", "essential-buses", sensors.length > 0 && unlinkedSensors.length === 0, sensors.length === 0 ? "Add a navigation sensor." : unlinkedSensors.length ? `Connect a controller data path for ${describeNodes(unlinkedSensors)}.` : "Every installed navigation sensor has a controller data path.", unlinkedSensors.map(({ id }) => id)),
+    makeCheck("wiring-buses", "serial-capacity", serialProblems.length === 0, serialProblems.length ? describeItems(serialProblems.map((issue) => issue.message)) : allocationDetail.length ? `${allocationDetail.join("; ")}.` : "No physical controller serial ports are allocated.", serialProblems.flatMap((issue) => issue.nodeIds ?? [])),
     makeCheck("wiring-buses", "harness-defined", wiringDocumented, wiringDocumented ? `${edges.length} explicit connection(s)${harnesses.length ? " plus harness data" : ""} document the wiring.` : "Draw connections or add a wiring harness.", harnesses.map(({ id }) => id))
   ];
 }
@@ -320,10 +330,12 @@ function mechanicalChecks(nodes: readonly DesignNode[], edges: readonly DesignEd
   const unmountedPayloads = payloads.filter((payload) => !mountedNodes.has(payload.id));
   const landingGear = nodesOf(nodes, "landing-gear");
   const hasLandingProvision = settings.vehicle === "Rover" || landingGear.length > 0 || frames.some((frame) => propertyNumber(frame, "wheelbaseMm") > 0);
+  const clearanceProblems = propellerClearanceIssues(nodes, settings).filter((issue) => issue.severity === "error");
 
   return [
     makeCheck("mechanical-mounting", "airframe", frames.length > 0 && invalidFrames.length === 0, frames.length === 0 ? "Add an airframe." : invalidFrames.length ? `Set positive wheelbase and dry mass for ${describeNodes(invalidFrames)}.` : "Airframe dimensions and dry mass are defined.", invalidFrames.map(({ id }) => id)),
     makeCheck("mechanical-mounting", "propulsion-mounts", motors.length > 0 && unmountedMotors.length === 0, motors.length === 0 ? "Add and mount the motors required by the selected airframe." : unmountedMotors.length ? `Connect frame mounts to ${describeNodes(unmountedMotors)} (mount-in).` : "All installed motors have airframe mounts.", unmountedMotors.map(({ id }) => id)),
+    makeCheck("mechanical-mounting", "prop-clearance", clearanceProblems.length === 0, clearanceProblems.length ? describeItems(clearanceProblems.map((issue) => issue.message)) : settings.vehicle === "ArduCopter" ? "Adjacent propellers clear each other on the frame wheelbase." : "No multirotor propeller spacing applies to this vehicle.", clearanceProblems.flatMap((issue) => issue.nodeIds ?? [])),
     makeCheck("mechanical-mounting", "payload-mounts", unmountedPayloads.length === 0, unmountedPayloads.length ? `Connect an airframe mounting path to ${describeNodes(unmountedPayloads)} (mount-in).` : payloads.length ? "All installed payloads have mounting paths." : "No discrete payload mounting is required.", unmountedPayloads.map(({ id }) => id)),
     makeCheck("mechanical-mounting", "landing-provision", hasLandingProvision, hasLandingProvision ? landingGear.length ? "Discrete landing gear is installed." : "The airframe defines an integrated landing footprint." : "Add landing gear or define the frame landing footprint.", [...frames, ...landingGear].map(({ id }) => id))
   ];
@@ -339,14 +351,15 @@ function propulsionChecks(nodes: readonly DesignNode[], edges: readonly DesignEd
   const ratingLabel = settings.vehicle === "Rover" ? "drive torque" : "thrust";
   const unrated = [...motors.filter((motor) => propertyNumber(motor, ratingKey) <= 0), ...escs.filter((esc) => propertyNumber(esc, "maxAmps") <= 0)];
   const countsValid = motors.length === expected && escs.length === expected;
-  const ratingsValid = unrated.length === 0;
+  const matchProblems = propulsionMatchIssues(nodes, edges);
+  const ratingsValid = unrated.length === 0 && matchProblems.length === 0;
   const countDetail = `Frame expects ${expected}; design has ${motors.length} motor(s) and ${escs.length} ESC(s).`;
 
   return [
     makeCheck("propulsion", "propulsor-count", countsValid, countDetail, [...motors, ...escs].map(({ id }) => id)),
     makeCheck("propulsion", "motor-drive", motors.length === expected && undriven.length === 0, undriven.length ? `Connect an ESC power output to ${describeNodes(undriven)} (power-in).` : motors.length !== expected ? countDetail : "Every expected motor is driven by an ESC.", undriven.map(({ id }) => id)),
     makeCheck("propulsion", "esc-command", escs.length === expected && uncommanded.length === 0, uncommanded.length ? `Connect controller PWM output to ${describeNodes(uncommanded)} (pwm-in).` : escs.length !== expected ? countDetail : "Every expected ESC has a controller command.", uncommanded.map(({ id }) => id)),
-    makeCheck("propulsion", "propulsion-ratings", countsValid && ratingsValid, !ratingsValid ? `Set positive motor ${ratingLabel} and ESC current ratings for ${describeNodes(unrated)}.` : !countsValid ? countDetail : `Installed motor ${ratingLabel} and ESC current ratings are positive.`, unrated.map(({ id }) => id))
+    makeCheck("propulsion", "propulsion-ratings", countsValid && ratingsValid, unrated.length ? `Set positive motor ${ratingLabel} and ESC current ratings for ${describeNodes(unrated)}.` : matchProblems.length ? describeItems(matchProblems.map((issue) => issue.message)) : !countsValid ? countDetail : `Installed motor ${ratingLabel} and ESC current ratings are positive and matched.`, [...unrated.map(({ id }) => id), ...matchProblems.flatMap((issue) => issue.nodeIds ?? [])])
   ];
 }
 

@@ -3,6 +3,7 @@ import { componentCatalog, getPort } from "./componentCatalog";
 import { airframeLabel, propulsionMotorCountForFrame } from "./airframes";
 import { batteryMetrics } from "../../server/batteryModel.js";
 import { fenceHasAltitude, fenceSettings } from "../../server/geofence.js";
+import { integrationRuleIssues } from "./integrationRules";
 
 export type ValidationSeverity = "error" | "warning" | "info";
 
@@ -500,6 +501,7 @@ export function validateDesign(
 
   // Catch the common integration errors that graph topology alone cannot see.
   issues.push(...batteryHardwareIssues(nodes, edges));
+  issues.push(...integrationRuleIssues(nodes, edges, settings));
 
   if (powerModules.length === 0) {
     issues.push({

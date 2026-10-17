@@ -2,6 +2,7 @@ import { MarkerType } from "@xyflow/react";
 import { airframeLabel, airframeOption, normalizeAirframeValue, propulsionMotorCountForFrame, vehicleForAirframe } from "./airframes";
 import { defaultPropertiesForComponent } from "./componentCatalog";
 import { defaultSettings, type DesignEdge, type DesignNode, type SimulationSettings, type UavDesign } from "./design";
+import { minimumWheelbaseMm, parsePropDiameterMm } from "./integrationRules";
 
 export type MissionProfileId = SimulationSettings["missionProfile"];
 export type MissionSystemId = "camera" | "companion-computer" | "rangefinder" | "optical-flow" | "rc-receiver" | "parachute";
@@ -154,9 +155,13 @@ export function createMissionDesign(draft: NewMissionDraft): UavDesign {
   const frame = vehicleForAirframe(draft.frame) === draft.vehicle ? normalizeAirframeValue(draft.frame) : defaultFrameForVehicle(draft.vehicle);
   const airframe = airframeOption(frame);
   const propulsionCount = propulsionMotorCountForFrame(frame);
+  // Size multirotor frames so the default lift propellers keep their tip gap.
+  const liftPropMm = parsePropDiameterMm(defaultPropertiesForComponent("motor").propSize) ?? 0;
+  const rotorWheelbaseMm = airframe.vehicle === "ArduCopter" ? minimumWheelbaseMm(airframe.rotorCount, liftPropMm) : 0;
   const nodes: DesignNode[] = [
     componentNode("frame-1", "frame", airframeLabel(frame), 520, 150, {
       layout: frame,
+      ...(rotorWheelbaseMm > 0 ? { wheelbaseMm: Math.max(Number(defaultPropertiesForComponent("frame").wheelbaseMm), rotorWheelbaseMm) } : {}),
       ...(airframe.dimensions ? { spanMm: airframe.dimensions.spanM * 1000, lengthMm: airframe.dimensions.lengthM * 1000, heightMm: airframe.dimensions.heightM * 1000 } : {})
     }),
     componentNode("landing-gear-1", "landing-gear", draft.vehicle === "Rover" ? "Wheel Set" : "Landing Gear", 520, 10, {
@@ -166,7 +171,8 @@ export function createMissionDesign(draft: NewMissionDraft): UavDesign {
     componentNode("battery-1", "battery", "Main Battery", 20, 250),
     componentNode("fuse-1", "fuse", "Main Protection", 145, 250),
     componentNode("pdb-1", "power-distribution-board", "Protected Power Distribution", 275, 195, {
-      branchCount: Math.max(6, propulsionCount + 4)
+      branchCount: Math.max(6, propulsionCount + 4),
+      protectedOutputs: true
     }),
     componentNode("pm-1", "power-module", "Power Module", 275, 335),
     componentNode("harness-1", "wiring-harness", "Documented Wiring Harness", 520, 535),

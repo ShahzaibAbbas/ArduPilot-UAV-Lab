@@ -38,6 +38,8 @@ Recent logic and reliability changes, verification commands, and remaining simul
 
 The October 16 maintenance review corrects manufacturer component specifications, DroneCAN wiring and hardware parameter exports, MAVLink packet recovery and target selection, and launcher process ownership. See [maintenance changes and verification](docs/MAINTENANCE_2026-10-16.md) and the dated [component research](docs/COMPONENT_RESEARCH.md).
 
+Integration rules modelled on the DIYFPV builder's wiring assistant check the supply voltage at every input, serial-port use against the selected board, propeller tip clearance on the wheelbase, motor/ESC ratings, harness wire and fuse sizing, and closed power loops. A wire that would put battery voltage on a 5 V input is refused, and Auto-Wire never proposes one. See [integration rules and sources](docs/INTEGRATION_RULES_2026-10-17.md).
+
 ## Your first 10 minutes
 
 1. Start the app with the launcher for your operating system below.

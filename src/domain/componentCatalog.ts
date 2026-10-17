@@ -14,6 +14,8 @@ export const productSpecProperties: ComponentPropertyDefinition[] = [
   { key: "specCheckedDate", label: "Source checked (YYYY-MM-DD)", type: "text", defaultValue: "" },
   { key: "specMassG", label: "Unit mass", type: "number", defaultValue: 0, min: 0, max: 100000, unit: "g" },
   { key: "specUnitCostUsd", label: "Unit cost", type: "number", defaultValue: 0, min: 0, max: 1000000, unit: "USD" },
+  { key: "specInputMinV", label: "Input voltage minimum (0 = catalog default)", type: "number", defaultValue: 0, min: 0, max: 1000, unit: "V" },
+  { key: "specInputMaxV", label: "Input voltage maximum (0 = catalog default)", type: "number", defaultValue: 0, min: 0, max: 1000, unit: "V" },
   { key: "specNotes", label: "Spec notes", type: "text", defaultValue: "" }
 ];
 
@@ -70,7 +72,8 @@ export const componentCatalog: ComponentDefinition[] = [
     properties: [
       { key: "board", label: "Board", type: "select", defaultValue: "Cube Orange+", options: ["Cube Orange+", "Pixhawk 6C", "Pixhawk 4", "Pixhawk 6X", "Matek H743", "SITL-only"] },
       { key: "firmware", label: "Firmware", type: "select", defaultValue: "ArduCopter", options: ["ArduCopter", "ArduPlane", "Rover"] },
-      { key: "imuRateHz", label: "IMU rate", type: "number", defaultValue: 400, min: 50, max: 1000, unit: "Hz" }
+      { key: "imuRateHz", label: "IMU rate", type: "number", defaultValue: 400, min: 50, max: 1000, unit: "Hz" },
+      { key: "serialPorts", label: "Usable serial ports (0 = board default)", type: "number", defaultValue: 0, min: 0, max: 16 }
     ]
   },
   {
@@ -214,7 +217,9 @@ export const componentCatalog: ComponentDefinition[] = [
       { key: "kv", label: "KV", type: "number", defaultValue: 920, min: 100, max: 4000 },
       { key: "propSize", label: "Prop size", type: "text", defaultValue: "10x4.5" },
       { key: "driveTorqueNm", label: "Ground drive torque", type: "number", defaultValue: 0, min: 0, max: 1000, unit: "Nm" },
-      { key: "thrustGrams", label: "Thrust", type: "number", defaultValue: 950, min: 0, max: 20000, unit: "g" }
+      { key: "thrustGrams", label: "Thrust", type: "number", defaultValue: 950, min: 0, max: 20000, unit: "g" },
+      { key: "maxCurrentA", label: "Maximum current (0 = unknown)", type: "number", defaultValue: 0, min: 0, max: 300, unit: "A" },
+      { key: "maxCells", label: "Maximum battery cells (0 = unknown)", type: "number", defaultValue: 0, min: 0, max: 24, unit: "S" }
     ]
   },
   {
