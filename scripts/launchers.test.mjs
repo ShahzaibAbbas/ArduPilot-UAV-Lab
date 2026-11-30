@@ -9,9 +9,22 @@ import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const bashProbe = spawnSync("bash", ["--version"], { encoding: "utf8", timeout: 2000, windowsHide: true });
-const bashAvailable = bashProbe.status === 0 && /GNU bash/.test(bashProbe.stdout ?? "");
-const skipWithoutBash = bashAvailable ? false : "A working Bash installation is required for Unix launcher tests.";
+const windows = process.platform === "win32";
+const probeOptions = { encoding: "utf8", timeout: 2000, windowsHide: true };
+const bashCandidates = ["bash"];
+if (windows) {
+  // The Windows Bash launcher may resolve to WSL, which cannot use the fixture's Windows paths.
+  const git = spawnSync("git", ["--exec-path"], probeOptions);
+  if (git.status === 0 && git.stdout.trim()) {
+    bashCandidates.unshift(path.resolve(git.stdout.trim(), "../../..", "bin", "bash.exe"));
+  }
+}
+const bash = bashCandidates.find((candidate) => {
+  const probe = spawnSync(candidate, ["--version"], probeOptions);
+  const banner = probe.stdout?.split("\n", 1)[0] ?? "";
+  return probe.status === 0 && /GNU bash/.test(banner) && (!windows || /\b(?:cygwin|msys|mingw)/i.test(banner));
+});
+const skipWithoutBash = bash ? false : "A working Bash installation is required for Unix launcher tests.";
 
 async function executable(target, content) {
   await writeFile(target, content, "utf8");
@@ -59,7 +72,7 @@ async function fixture(t, launcher, major = 22) {
   return {
     async launch() {
       try {
-        const output = await execute("bash", [path.join(root, launcher)], { cwd: root, env, timeout: 15000, windowsHide: true });
+        const output = await execute(bash, [path.join(root, launcher)], { cwd: root, env, timeout: 15000, windowsHide: true });
         return { ...output, code: 0 };
       } catch (error) {
         return { stdout: error.stdout ?? "", stderr: error.stderr ?? "", code: error.code };

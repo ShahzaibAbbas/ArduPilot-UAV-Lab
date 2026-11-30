@@ -19,7 +19,10 @@ async function readLibrary() {
   try {
     const content = await readFile(libraryFile, "utf8");
     const parsed = JSON.parse(content);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) {
+      throw Object.assign(new Error("The custom component library must contain a JSON array. Repair data/library/custom-components.json or restore it from a backup."), { statusCode: 422 });
+    }
+    return parsed;
   } catch (error) {
     if (error?.code === "ENOENT") {
       return [];

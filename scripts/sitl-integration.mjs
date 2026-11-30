@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import dgram from "node:dgram";
 import { once } from "node:events";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 
 // This intentionally lives outside npm test: it starts an installed ArduPilot simulator.
 if (!process.argv.includes("--run")) {
-  console.log("Usage: node scripts/sitl-integration.mjs --run\nOptional: UAV_LAB_SIM_VEHICLE_PATH, UAV_LAB_SITL_REBUILD=1, and UAV_LAB_SITL_TIMEOUT_MS (10000–600000).\nUses an existing SITL binary by default. Starts a private API and a disarmed simulator; sends only a version request and a mission download.");
+  console.log("Usage: node scripts/sitl-integration.mjs --run\nOptional: UAV_LAB_SIM_VEHICLE_PATH, UAV_LAB_SITL_VEHICLE (ArduCopter, ArduPlane or Rover), UAV_LAB_SITL_REBUILD=1, and UAV_LAB_SITL_TIMEOUT_MS (10000–600000).\nUses an existing SITL binary by default. Starts a private API and a disarmed simulator, then requests the version and downloads the simulator mission.");
   process.exit(0);
 }
 
@@ -20,15 +20,19 @@ const execFileAsync = promisify(execFile);
 const startupTimeout = Number(process.env.UAV_LAB_SITL_TIMEOUT_MS || 180000);
 assert.ok(Number.isInteger(startupTimeout) && startupTimeout >= 10000 && startupTimeout <= 600000,
   "UAV_LAB_SITL_TIMEOUT_MS must be an integer between 10000 and 600000.");
+const vehicleFamily = process.env.UAV_LAB_SITL_VEHICLE || "ArduCopter";
+const testFrames = new Map([["ArduCopter", "quad-x"], ["ArduPlane", "fixed-wing"], ["Rover", "rover"]]);
+assert.ok(testFrames.has(vehicleFamily), "UAV_LAB_SITL_VEHICLE must be ArduCopter, ArduPlane or Rover.");
+const reportName = vehicleFamily === "ArduCopter" ? "sitl-integration.json" : `sitl-integration-${vehicleFamily.toLowerCase()}.json`;
 const designName = `sitl-integration-${randomUUID()}`;
-const paramPath = path.join(projectRoot, "data", "exports", `${designName}.param`);
-const report = { startedAt: new Date().toISOString(), passed: false, checks: [] };
+const report = { vehicle: vehicleFamily, startedAt: new Date().toISOString(), passed: false, checks: [] };
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let apiChild;
 let apiOutput = "";
 let apiUrl;
 let sitl;
 let managedPid;
+let launchParamPath;
 let launchAttempted = false;
 let failure;
 
@@ -92,6 +96,16 @@ async function tcpOpen(port) {
     socket.once("connect", () => finish(true));
     socket.once("error", () => finish(false));
   });
+}
+
+async function launchParametersExist() {
+  try {
+    await access(launchParamPath);
+    return true;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 const simulatorPattern = /(?:^|[\s/\\])(?:sim_vehicle\.py|arducopter|arduplane|ardurover|ardusub|mavproxy(?:\.py)?)(?:\.exe)?(?:\s|$)/i;
@@ -197,6 +211,7 @@ try {
     method: "POST", body: { simVehiclePath: process.env.UAV_LAB_SIM_VEHICLE_PATH }, timeout: 90000
   });
   sitl = system.sitl;
+  if (!sitl?.available) report.discovery = { notes: sitl?.notes, searched: sitl?.searched };
   assert.equal(sitl?.available, true, "No installed SITL was detected. Set UAV_LAB_SIM_VEHICLE_PATH to sim_vehicle.py or its checkout.");
   await assertSimulatorIdle();
   record("SITL detection and existing-process preflight", { source: sitl.source });
@@ -205,7 +220,7 @@ try {
     name: designName,
     nodes: [], edges: [],
     settings: {
-      vehicle: "ArduCopter", frame: "quad-x", physicsBackend: "sitl", speedup: 1,
+      vehicle: vehicleFamily, frame: testFrames.get(vehicleFamily), physicsBackend: "sitl", speedup: 1,
       simVehiclePath: sitl.configPath || process.env.UAV_LAB_SIM_VEHICLE_PATH,
       sitlHeadless: true, sitlRebuild: process.env.UAV_LAB_SITL_REBUILD === "1",
       labTelemetryPort: udpPort, gcsTargets: [], swarmCount: 1
@@ -218,11 +233,16 @@ try {
   assert.equal(launched.plan.available, true);
   assert.equal(launched.plan.headless, true);
   assert.equal(launched.plan.telemetry.port, udpPort);
-  assert.deepEqual(launched.plan.outputs.map(({ host, port }) => ({ host, port })), [launched.plan.telemetry],
+  launchParamPath = launched.plan.paramFile;
+  assert.match(path.basename(launchParamPath), /^sitl-launch-[0-9a-f-]{36}\.param$/);
+  assert.equal(await launchParametersExist(), true);
+  assert.deepEqual(launched.plan.outputs.map(({ host, port }) => ({ host, port })), [
+    { host: launched.plan.telemetry.host, port: launched.plan.telemetry.port }
+  ],
     "The smoke simulator must send UDP only to its private lab listener.");
   assert.ok(launched.plan.args.includes("--no-extra-ports"), "MAVProxy default external outputs must be disabled.");
   assert.equal(launched.plan.args.includes("--no-rebuild"), !design.settings.sitlRebuild);
-  record("Real SITL launches through the application API");
+  record("Real SITL launches through the application API", { vehicle: vehicleFamily });
 
   const vehicle = await until(async () => {
     await ensureManagedSimulation();
@@ -276,6 +296,8 @@ try {
   record("Real packet filtering and JSON/CSV exports contain telemetry");
 
   await stopOwnedSimulation();
+  await until(async () => !await launchParametersExist(), "Managed launch parameters remained on disk after shutdown.", 10000);
+  record("Managed launch parameter file is cleaned up after shutdown");
   const runtime = await request("/api/runtime");
   assert.equal(runtime.sitl.running, false);
   assert.deepEqual(runtime.sitl.processes, []);
@@ -298,17 +320,15 @@ try {
     failure ||= error;
   }
   await stopApi();
-  // Only the UUID-named parameter export created by this invocation is removed.
-  await rm(paramPath, { force: true });
   report.finishedAt = new Date().toISOString();
   report.passed = !failure;
   await mkdir(path.join(projectRoot, "test-results"), { recursive: true });
-  await writeFile(path.join(projectRoot, "test-results", "sitl-integration.json"), `${JSON.stringify(report, null, 2)}\n`);
+  await writeFile(path.join(projectRoot, "test-results", reportName), `${JSON.stringify(report, null, 2)}\n`);
 }
 
 if (failure) {
   console.error(`SITL integration failed: ${failure.message}`);
   if (report.cleanupError) console.error(`Cleanup: ${report.cleanupError}`);
-  console.error("See test-results/sitl-integration.json for bounded simulator diagnostics.");
+  console.error(`See test-results/${reportName} for bounded simulator diagnostics.`);
   process.exitCode = 1;
 } else console.log("SITL integration passed: launch, telemetry, command ACK, mission download, trace export, and shutdown.");

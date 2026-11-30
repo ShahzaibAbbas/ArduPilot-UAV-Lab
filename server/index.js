@@ -1,6 +1,6 @@
 import cors from "cors";
 import express from "express";
-import { stat } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -59,6 +59,7 @@ const firmwareStore = new FirmwareStore({
 });
 const companionVmStore = new CompanionVmStore({ root: path.join(projectRoot, "data", "companion-vms") });
 const activeProcesses = new Map();
+const managedSitlParamFiles = new Set();
 const sitlLifecycleEvents = [];
 const recentSitlProcesses = new Map();
 let lastSitlFailure;
@@ -71,6 +72,16 @@ const MAX_SITL_CONSOLE_LINES = 800;
 const MAX_SITL_CONSOLE_LINE_LENGTH = 4096;
 const MAX_RECENT_SITL_PROCESSES = 4;
 const MAX_RECENT_SITL_LINES = 200;
+
+async function removeManagedSitlParamFile(file) {
+  if (!file) return;
+  try {
+    await rm(file, { force: true });
+    managedSitlParamFiles.delete(file);
+  } catch (error) {
+    loggerWarn("sitl", "Could not remove the temporary SITL parameter file.", { code: error?.code });
+  }
+}
 
 function lastSitlProcess() {
   const recent = [...recentSitlProcesses.values()].at(-1);
@@ -293,6 +304,9 @@ async function shutdown(reason, exitCode = 0) {
     shutdownTelemetry(),
     companionVmStore.close()
   ]);
+  if (results[0].status === "fulfilled") {
+    await Promise.all([...managedSitlParamFiles].map(removeManagedSitlParamFile));
+  }
   const failures = results.filter((result) => result.status === "rejected");
   if (failures.length) {
     exitCode = 1;
@@ -875,14 +889,13 @@ app.post("/api/sitl/launch", async (request, response, next) => {
   sitlLaunchPending = true;
   let telemetryChangedByLaunch = false;
   let beforeTelemetry;
+  let launchParamFile;
   try {
     const design = designSchema.parse(request.body);
     beforeTelemetry = telemetryStatus().listener;
-    const plan = await buildSitlPlan(design, { telemetryListener: beforeTelemetry });
-
-    if (!plan.available) {
-      throw Object.assign(new Error("sim_vehicle.py was not found after searching native paths, Cygwin, and WSL. Locate the file or ArduPilot checkout and try again."), { statusCode: 409 });
-    }
+    const plan = await buildSitlPlan(design, { telemetryListener: beforeTelemetry, managedLaunch: true });
+    launchParamFile = plan.paramFile;
+    managedSitlParamFiles.add(launchParamFile);
 
     const telemetryHost = beforeTelemetry.active && beforeTelemetry.host === "0.0.0.0"
       ? beforeTelemetry.host
@@ -966,6 +979,7 @@ app.post("/api/sitl/launch", async (request, response, next) => {
     child.once("close", (code, signal) => {
       clearInterval(telemetryWatch);
       activeProcesses.delete(child.pid);
+      void removeManagedSitlParamFile(launchParamFile);
       // Keep the relay listening so Mission Planner's TCP link survives a relaunch.
       if (activeProcesses.size === 0) void detachGcsBridgeUpstream().catch(() => loggerWarn("sitl", "Could not release the GCS relay simulator link after SITL exited."));
       const stopped = child.uavLabMeta.status === "stopping";
@@ -1004,6 +1018,7 @@ app.post("/api/sitl/launch", async (request, response, next) => {
     response.json({ pid: child.pid, plan });
   } catch (error) {
     if (activeProcesses.size === 0) {
+      await removeManagedSitlParamFile(launchParamFile);
       await detachGcsBridgeUpstream().catch((cleanupError) => loggerWarn("sitl", "Could not release the GCS relay simulator link after launch failure.", { code: cleanupError?.code }));
       if (telemetryChangedByLaunch) {
         if (beforeTelemetry?.active) {

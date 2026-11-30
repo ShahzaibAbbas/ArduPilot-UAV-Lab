@@ -29,6 +29,8 @@ Run `npm test` for backend, domain, protocol, storage, lifecycle, discovery, and
 
 Run `npm run build` for strict TypeScript and Vite production compilation. The lazy Three.js vendor chunk can trigger Vite's bundle-size advisory.
 
+With the app running, `npm run test:simulation` checks plan invalidation, launch options, managed reset and stop, console output, and an active telemetry port with mocked endpoints. `npm run test:scenarios` checks Nominal, Wind gust, Low battery, GPS denied, Payload endurance, and Sensor failure in the browser. These scenarios assess the design and its configured inputs offline.
+
 With `npm run dev` active, run `npm run test:smoke`. Browser checks exercise 2D/3D selection, transforms, `.saq` round trips, saved-workspace search/load, firmware upload/attachment/simulated boot/stop/removal, trace filtering/details/pause/clear/JSON/CSV export, runtime status, and navigation at 1440, 900, and 390 pixels. Saved-design responses and packet traces are isolated fixtures; the test removes its own temporary firmware record. Screenshots go to ignored `test-results/`.
 
 `npm run test:airframes` exercises all seven fixed-wing and six Rover presets through the mission wizard, focused 3D views, and two complete workspace/transform round trips. The catalog has synchronized frontend/backend vehicle and simulator mappings, suitable drive/control components, and family-specific engineering checks. See [Airframe variants](AIRFRAME_VARIANTS.md).
@@ -39,4 +41,6 @@ With `npm run dev` active, run `npm run test:smoke`. Browser checks exercise 2D/
 
 Autodetection verifies a simulator script location; it does not certify every build dependency or actual vehicle operation. Setup diagnostics report dependencies in the detected runtime. Firmware uploads are never executed and flash/boot is explicitly simulated. Live telemetry remains separate from visualization and simulation.
 
-Gazebo compilation/physics and physical radios or flight hardware were not exercised. Local Gazebo diagnostics correctly report missing dependencies: Windows has CMake but lacks the remaining Gazebo toolchain; Ubuntu has a compiler and pkg-config but lacks CMake and Gazebo packages. The real SITL integration check validates the installed ArduCopter's communication/lifecycle, not flight or terrain behavior for every preset. MAVLink signature presence is reported, but cryptographic authentication is not implemented.
+Gazebo Sim 8.15 in Ubuntu WSL compiled the helper plugins and validated the generated worlds for all six scenarios. The worlds contain static position and heading markers. Physical simulation requires a compatible vehicle model and physics integration. The live SITL integration check covers simulator communications and lifecycle while disarmed. Its separate test vehicle option accepts ArduCopter, ArduPlane, and Rover.
+
+MAVLink signature presence is reported, but cryptographic authentication is not implemented.

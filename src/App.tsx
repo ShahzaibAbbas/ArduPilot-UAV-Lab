@@ -101,7 +101,7 @@ import {
 } from "./domain/componentCatalog";
 import { createStarterDesign } from "./domain/starterDesign";
 import { productTemplates } from "./domain/productTemplates";
-import { componentConnectionMessage, expectedMotorCount, validateDesign } from "./domain/validators";
+import { componentConnectionMessage, componentHasControllerDataPath, expectedMotorCount, validDesignConnections, validateDesign, type ValidationResult } from "./domain/validators";
 import { airframeLabel, airframeOption, airframeOptions, airframesForVehicle, normalizeAirframeValue, rotorCountForFrame, vehicleForAirframe } from "./domain/airframes";
 import { createMissionDesign, type NewMissionDraft } from "./domain/missionTemplates";
 import { assessEngineeringDomains, summarizeEngineeringAssessments } from "./domain/engineeringDomains";
@@ -244,7 +244,7 @@ interface SaqWorkspaceFile {
 }
 
 interface WorkspaceSnapshot {
-  id?: string;
+  id: string;
   name: string;
   nodes: DesignNode[];
   edges: DesignEdge[];
@@ -258,6 +258,7 @@ interface WorkspaceHistoryEntry {
 }
 
 type SaveTextResult = "saved" | "downloaded" | "cancelled";
+type SitlPlanResult = { plan: SitlPlan } & ({ kind: "preview"; inputKey: string } | { kind: "launch" });
 type ImportedMission = { text: string; name: string; itemCount: number; distanceKm: number | null; source?: "file" | "survey" };
 
 type NativeFileWritable = {
@@ -444,30 +445,11 @@ function cloneWorkspaceSnapshot(snapshot: WorkspaceSnapshot): WorkspaceSnapshot 
   };
 }
 
-function createWorkspaceSnapshot(
-  id: string | undefined,
-  name: string,
-  nodes: DesignNode[],
-  edges: DesignEdge[],
-  settings: SimulationSettings,
-  lab: LabWorkspaceSettings
-): WorkspaceSnapshot {
-  return cloneWorkspaceSnapshot({
-    id,
-    name,
-    nodes,
-    edges,
-    settings,
-    lab
-  });
-}
-
 function createHistoryEntry(snapshot: WorkspaceSnapshot): WorkspaceHistoryEntry {
   const cleanSnapshot = cloneWorkspaceSnapshot(snapshot);
-  const { id: _id, ...serializableSnapshot } = cleanSnapshot;
   return {
     snapshot: cleanSnapshot,
-    serialized: JSON.stringify(serializableSnapshot)
+    serialized: JSON.stringify(cleanSnapshot)
   };
 }
 
@@ -969,29 +951,43 @@ function normalizeNode(rawNode: unknown): DesignNode | null {
 }
 
 function normalizeDesignPayload(payload: unknown, fallbackName = "Loaded Space"): UavDesign {
-  if (!payload || typeof payload !== "object") {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new Error("The selected file is not a valid SAQ workspace.");
   }
 
-  const candidate = payload as Partial<SaqWorkspaceFile> & Partial<UavDesign>;
-  const rawDesign = candidate.format === SAQ_FORMAT ? candidate.design : candidate;
+  const candidate = payload as { format?: unknown; version?: unknown; design?: unknown };
+  let rawDesign: unknown = candidate;
+  if ("format" in candidate) {
+    if (candidate.format !== SAQ_FORMAT) {
+      throw new Error("The selected file uses an unrecognized workspace format.");
+    }
+    if (candidate.version !== SAQ_VERSION) {
+      throw new Error("The selected file uses an unsupported SAQ workspace version.");
+    }
+    rawDesign = candidate.design;
+  }
 
-  if (!rawDesign || typeof rawDesign !== "object") {
-    throw new Error("The selected SAQ file does not contain a workspace design.");
+  if (!rawDesign || typeof rawDesign !== "object" || Array.isArray(rawDesign)) {
+    throw new Error("The selected file does not contain a workspace design.");
   }
 
   const design = rawDesign as Partial<UavDesign>;
-  const nodes = Array.isArray(design.nodes) ? design.nodes.map(normalizeNode).filter((node): node is DesignNode => Boolean(node)) : [];
+  if (!Array.isArray(design.nodes) || !Array.isArray(design.edges)) {
+    throw new Error("The workspace design must contain component and connection lists.");
+  }
+  if (design.settings !== undefined && (!design.settings || typeof design.settings !== "object" || Array.isArray(design.settings))) {
+    throw new Error("The workspace design contains invalid settings.");
+  }
+
+  const nodes = design.nodes.map(normalizeNode).filter((node): node is DesignNode => Boolean(node));
   const nodeIds = new Set(nodes.map((node) => node.id));
-  const edges = Array.isArray(design.edges)
-    ? design.edges
-        .filter((edge): edge is DesignEdge => Boolean(edge?.source && edge?.target && nodeIds.has(edge.source) && nodeIds.has(edge.target)))
-        .map((edge) => ({
-          ...edge,
-          type: edge.type ?? "smoothstep",
-          markerEnd: edge.markerEnd ?? { type: MarkerType.ArrowClosed }
-        }))
-    : [];
+  const edges = design.edges
+    .filter((edge): edge is DesignEdge => Boolean(edge?.source && edge?.target && nodeIds.has(edge.source) && nodeIds.has(edge.target)))
+    .map((edge) => ({
+      ...edge,
+      type: edge.type ?? "smoothstep",
+      markerEnd: edge.markerEnd ?? { type: MarkerType.ArrowClosed }
+    }));
 
   return {
     id: typeof design.id === "string" ? design.id : undefined,
@@ -1184,57 +1180,134 @@ function bomRowsFor(nodes: DesignNode[]): BomRow[] {
   });
 }
 
-interface ScenarioRunResult {
-  ranAt: string;
-  scenario: SimulationSettings["testScenario"];
-  passed: boolean;
-  checks: Array<{ label: string; passed: boolean; detail: string }>;
+interface ScenarioCheck {
+  label: string;
+  status: "pass" | "check" | "skip";
+  detail: string;
 }
 
-function scenarioRunFor(nodes: DesignNode[], edges: DesignEdge[], settings: SimulationSettings, estimate: PerformanceEstimate): ScenarioRunResult {
-  const validation = validateDesign(nodes, edges, settings);
-  const hasOpticalFlow = nodesByType(nodes, "optical-flow").length > 0;
-  const hasRangefinder = nodesByType(nodes, "rangefinder").length > 0;
-  const checks = [
-    {
-      label: "Validation errors",
-      passed: validation.counts.error === 0,
-      detail: validation.counts.error === 0 ? "No blocking design errors" : `${validation.counts.error} blocking issue(s)`
-    },
-    {
-      label: "Battery threshold order",
-      passed: settings.batteryCriticalPercent < settings.batteryLowPercent,
-      detail: `${settings.batteryCriticalPercent}% critical below ${settings.batteryLowPercent}% low`
-    },
-    {
+interface ScenarioRunResult {
+  scenario: SimulationSettings["testScenario"];
+  passed: boolean;
+  checks: ScenarioCheck[];
+}
+
+function scenarioRunFor(
+  nodes: DesignNode[],
+  edges: DesignEdge[],
+  settings: SimulationSettings,
+  estimate: PerformanceEstimate,
+  validation: ValidationResult
+): ScenarioRunResult {
+  const scenario = settings.testScenario;
+  const blockingIssues = validation.issues.filter((issue) => issue.severity === "error");
+  const checks: ScenarioCheck[] = [{
+    label: "Design validation",
+    status: blockingIssues.length ? "check" : "pass",
+    detail: blockingIssues.length
+      ? `${blockingIssues.length} blocking issue${blockingIssues.length === 1 ? "" : "s"}. ${blockingIssues.slice(0, 2).map((issue) => issue.title).join(". ")}.`
+      : "No blocking design errors."
+  }];
+
+  const distance = finiteNumber(settings.missionDistanceKm, -1);
+  const rangeAvailable = estimate.rangeKm > 0 && Number.isFinite(estimate.rangeKm) && nodes.some((node) => node.data.componentType === "motor");
+  const reserveTarget = 20;
+  if (distance < 0 || distance > 1000) {
+    checks.push({ label: "Mission reserve", status: "check", detail: "Enter a mission distance between 0 and 1,000 km." });
+  } else if (distance === 0) {
+    checks.push({
       label: "Mission reserve",
-      passed: estimate.rangeKm === 0 || estimate.missionReservePercent >= 20,
-      detail:
-        estimate.rangeKm === 0
-          ? "Range unavailable until propulsion and battery data are complete"
-          : `${Math.round(estimate.missionReservePercent)}% estimated reserve`
-    },
-    {
-      label: "Scenario sensors",
-      passed: settings.testScenario !== "gps-denied" || (hasOpticalFlow && hasRangefinder),
-      detail:
-        settings.testScenario === "gps-denied"
-          ? hasOpticalFlow && hasRangefinder
-            ? "Optical flow and rangefinder present"
-            : "GPS-denied checks need optical flow plus rangefinder"
-          : "No additional GPS-denied sensor gate for this scenario"
-    },
-    {
+      status: scenario === "payload-endurance" ? "check" : "skip",
+      detail: scenario === "payload-endurance" ? "Enter a positive mission distance for the endurance estimate." : "No mission distance configured."
+    });
+  } else if (!rangeAvailable) {
+    checks.push({ label: "Mission reserve", status: "check", detail: "Range is unavailable. Check battery, propulsion and reserve inputs." });
+  } else {
+    checks.push({
+      label: "Mission reserve",
+      status: estimate.missionReservePercent >= reserveTarget ? "pass" : "check",
+      detail: `${distance} km planned of ${estimate.rangeKm.toFixed(2)} km estimated to the low-battery threshold. ${estimate.missionReservePercent.toFixed(1)}% remaining against a ${reserveTarget}% target.`
+    });
+  }
+
+  const wind = finiteNumber(settings.windSpeedMps, -1);
+  const gust = finiteNumber(settings.windGustMps, -1);
+  if (wind < 0 || wind > 60 || gust < 0 || gust > 80) {
+    checks.push({ label: "Wind envelope", status: "check", detail: "Enter steady wind between 0 and 60 m/s and gust between 0 and 80 m/s." });
+  } else if (scenario === "wind-gust" && settings.vehicle === "Rover") {
+    checks.push({ label: "Wind envelope", status: "check", detail: "The offline wind estimate applies to airborne vehicles." });
+  } else if (scenario === "wind-gust" && gust === 0) {
+    checks.push({ label: "Wind envelope", status: "check", detail: "Enter a positive gust speed to assess this scenario." });
+  } else if (gust > 0 && gust < wind) {
+    checks.push({ label: "Wind envelope", status: "check", detail: `Gust speed (${gust} m/s) must reach or exceed steady wind (${wind} m/s).` });
+  } else if (settings.vehicle !== "Rover" && Math.max(wind, gust) > 0) {
+    const limit = estimate.maxSpeedMps * 0.75;
+    checks.push({
       label: "Wind envelope",
-      passed: settings.windGustMps <= 0 || settings.windGustMps <= Math.max(estimate.maxSpeedMps * 0.75, 1),
-      detail: settings.windGustMps > 0 ? `${settings.windGustMps} m/s gust vs ${formatMetric(estimate.maxSpeedMps, 1)} m/s estimate` : "No gust configured"
+      status: Math.max(wind, gust) <= limit ? "pass" : "check",
+      detail: `${wind} m/s steady wind and ${gust} m/s gust. The screening limit is ${limit.toFixed(1)} m/s (75% of estimated vehicle speed).`
+    });
+  }
+
+  if (scenario === "low-battery") {
+    const thresholdIssue = validation.issues.find((issue) => issue.id === "battery-failsafe-threshold-order");
+    const actionIssue = validation.issues.find((issue) => ["battery-low-action-unsupported", "battery-critical-action-unsupported", "battery-failsafe-warn-only"].includes(issue.id));
+    checks.push({
+      label: "Battery thresholds",
+      status: thresholdIssue || estimate.batteryEnergyWh <= 0 ? "check" : "pass",
+      detail: thresholdIssue?.message ?? (estimate.batteryEnergyWh <= 0
+        ? "Add a battery with usable energy data."
+        : `${settings.batteryLowPercent}% low (${estimate.lowBatteryReserveWh.toFixed(1)} Wh) and ${settings.batteryCriticalPercent}% critical (${estimate.criticalBatteryReserveWh.toFixed(1)} Wh).`)
+    }, {
+      label: "Battery responses",
+      status: actionIssue ? "check" : "pass",
+      detail: actionIssue?.id === "battery-failsafe-warn-only"
+        ? "Choose an automatic response for the low reserve threshold to exercise both configured responses."
+        : actionIssue?.message ?? `Low: ${settings.batteryFailsafeAction}. Critical: ${settings.batteryCriticalAction}.`
+    });
+  }
+
+  if (scenario === "gps-denied" || scenario === "sensor-failure") {
+    const sensorTypes = scenario === "gps-denied"
+      ? ["optical-flow", "rangefinder"]
+      : ["gps", "compass", "rangefinder", "airspeed-sensor"];
+    const nodesById = new Map(nodes.map((node) => [node.id, node]));
+    const connections = validDesignConnections(nodes, edges);
+    const linkedSensors = nodes.filter((node) => sensorTypes.includes(node.data.componentType) && componentHasControllerDataPath(node, connections, nodesById));
+    if (scenario === "gps-denied") {
+      const hasFlow = linkedSensors.some((node) => node.data.componentType === "optical-flow");
+      const hasRange = linkedSensors.some((node) => node.data.componentType === "rangefinder");
+      checks.push({
+        label: "Local-position sensors",
+        status: hasFlow && hasRange ? "pass" : "check",
+        detail: `Optical flow ${hasFlow ? "linked" : "needs a controller data link"}. Rangefinder ${hasRange ? "linked" : "needs a controller data link"}.`
+      });
+    } else {
+      const hasFailureTarget = linkedSensors.some((node) => node.data.componentType !== "airspeed-sensor");
+      checks.push({
+        label: "Sensor failure coverage",
+        status: linkedSensors.length >= 2 && hasFailureTarget ? "pass" : "check",
+        detail: `${linkedSensors.length} navigation or environment sensors linked to a controller. This check requires at least two, including a GPS, compass or rangefinder.`
+      });
     }
-  ];
+  }
+
+  if (scenario === "payload-endurance") {
+    const payloadTypes = new Set(["camera", "gimbal", "companion-computer"]);
+    const payload = estimate.massItems.filter((item) => payloadTypes.has(item.componentType));
+    const payloadMassG = payload.reduce((sum, item) => sum + item.massG, 0);
+    checks.push({
+      label: "Payload inputs",
+      status: payloadMassG > 0 ? "pass" : "check",
+      detail: payloadMassG > 0
+        ? `${payloadMassG.toFixed(0)} g of installed payload mass. The energy estimate includes companion-computer draw.`
+        : "Add a camera, gimbal or companion computer with positive mass to assess a loaded design."
+    });
+  }
 
   return {
-    ranAt: new Date().toISOString(),
-    scenario: settings.testScenario,
-    passed: checks.every((check) => check.passed),
+    scenario,
+    passed: checks.every((check) => check.status !== "check"),
     checks
   };
 }
@@ -1434,21 +1507,21 @@ function scenarioLabel(scenario: SimulationSettings["testScenario"]) {
 
 function scenarioHint(settings: SimulationSettings) {
   if (settings.testScenario === "wind-gust") {
-    return "Runs the design against configured wind and gust values; external physics backends should mirror these values.";
+    return "Compares steady wind and gust inputs with the estimated speed of an airborne vehicle.";
   }
   if (settings.testScenario === "low-battery") {
-    return "Exports low and critical battery reserve parameters so the failsafe response can be tested in SITL.";
+    return "Checks the configured battery reserve thresholds and responses.";
   }
   if (settings.testScenario === "gps-denied") {
-    return "Checks for local-position sensors such as optical flow plus rangefinder before GPS-denied testing.";
+    return "Checks for controller data links from optical flow and a rangefinder.";
   }
   if (settings.testScenario === "payload-endurance") {
-    return "Emphasizes mission range reserve and avionics/payload energy draw.";
+    return "Checks estimated mission reserve for the design with its installed payload.";
   }
   if (settings.testScenario === "sensor-failure") {
-    return "Exports Gazebo sensor-degradation settings for GPS, compass, and rangefinder failure rehearsal.";
+    return "Checks connected sensor coverage before a simulator failure rehearsal.";
   }
-  return "Baseline configuration for normal SITL launch and component validation.";
+  return "Checks the design and any configured mission reserve and wind inputs.";
 }
 
 function analyzePerformance(nodes: DesignNode[], settings: SimulationSettings, selectedNode?: DesignNode): PerformanceEstimate {
@@ -1456,8 +1529,8 @@ function analyzePerformance(nodes: DesignNode[], settings: SimulationSettings, s
   const totalMassG = massItems.reduce((sum, item) => sum + item.massG, 0);
   const batteries = nodesByType(nodes, "battery").map(estimateBattery);
   const batteryEnergyWh = batteries.reduce((sum, battery) => sum + battery.energyWh, 0);
-  const lowBatteryPercent = clamp(finiteNumber(settings.batteryLowPercent, 20), 1, 80);
-  const criticalBatteryPercent = clamp(finiteNumber(settings.batteryCriticalPercent, 10), 0, 79);
+  const lowBatteryPercent = clamp(finiteNumber(settings.batteryLowPercent, 20), 0, 100);
+  const criticalBatteryPercent = clamp(finiteNumber(settings.batteryCriticalPercent, 10), 0, 100);
   const lowBatteryReserveWh = batteryEnergyWh * (lowBatteryPercent / 100);
   const criticalBatteryReserveWh = batteryEnergyWh * (criticalBatteryPercent / 100);
   const usableEnergyWh = batteryEnergyWh > 0 ? Math.max(0, batteryEnergyWh - lowBatteryReserveWh) : 0;
@@ -2700,16 +2773,13 @@ function ComparePanel({
 
 function App() {
   const { fitView } = useReactFlow<DesignNode, DesignEdge>();
-  const starterDesign = useMemo(() => createStarterDesign(), []);
+  const [starterDesign] = useState(() => ({ ...createStarterDesign(), id: crypto.randomUUID() }));
   const starterLab = useMemo(() => labSettingsWithDefaults(starterDesign.lab ?? defaultLabSettings), [starterDesign.lab]);
   const initialHistoryEntry = useMemo(
-    () =>
-      createHistoryEntry(
-        createWorkspaceSnapshot(starterDesign.id, starterDesign.name, starterDesign.nodes, starterDesign.edges, starterDesign.settings, starterLab)
-      ),
+    () => createHistoryEntry({ ...starterDesign, lab: starterLab }),
     [starterDesign, starterLab]
   );
-  const [designId, setDesignId] = useState<string | undefined>(starterDesign.id);
+  const [designId, setDesignId] = useState<string>(starterDesign.id);
   const [designName, setDesignName] = useState(starterDesign.name);
   const [nodes, setNodes] = useState<DesignNode[]>(starterDesign.nodes);
   const [edges, setEdges] = useState<DesignEdge[]>(starterDesign.edges);
@@ -2729,7 +2799,7 @@ function App() {
   const [rightPanelMode, setRightPanelMode] = useState<"domain" | "tools">("domain");
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [compactPane, setCompactPane] = useState<"workspace" | "inspector">("workspace");
-  const [workspaceSaved, setWorkspaceSaved] = useState(false);
+  const [savedWorkspaceKey, setSavedWorkspaceKey] = useState<string | null>(null);
   const [catalogQuery, setCatalogQuery] = useState("");
   const [statusMessage, setStatusText] = useState("Ready");
   const [checkStatusScope, setCheckStatusScope] = useState<EngineeringDomainId | "all" | "scenario" | null>(null);
@@ -2739,7 +2809,7 @@ function App() {
     setCheckStatusScope(null);
   }, []);
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
-  const [sitlPlan, setSitlPlan] = useState<SitlPlan | null>(null);
+  const [sitlPlanResult, setSitlPlanResult] = useState<SitlPlanResult | null>(null);
   const [sitlAction, setSitlAction] = useState<"locating" | "planning" | "launching" | "stopping" | "resetting" | null>(null);
   const [manualSimLocationOpen, setManualSimLocationOpen] = useState(false);
   const [telemetryStatus, setTelemetryStatus] = useState<TelemetryStatus | null>(null);
@@ -2766,6 +2836,8 @@ function App() {
   const [scenarioRunResult, setScenarioRunResult] = useState<(ScenarioRunResult & { designKey: string }) | null>(null);
   const [comparisonDesign, setComparisonDesign] = useState<UavDesign | null>(null);
   const workspaceFileInputRef = useRef<HTMLInputElement | null>(null);
+  const workspaceGenerationRef = useRef(0);
+  const workspaceSavePendingRef = useRef(false);
   const missionFileInputRef = useRef<HTMLInputElement | null>(null);
   const comparisonFileInputRef = useRef<HTMLInputElement | null>(null);
   const catalogSearchRef = useRef<HTMLInputElement | null>(null);
@@ -2813,6 +2885,10 @@ function App() {
   const applyHistorySnapshot = useCallback(
     (snapshot: WorkspaceSnapshot, message: string) => {
       const cleanSnapshot = cloneWorkspaceSnapshot(snapshot);
+      if (cleanSnapshot.id !== designId) {
+        workspaceGenerationRef.current += 1;
+        setSitlPlanResult(null);
+      }
       setReviewSelection(null);
       historyApplyingRef.current = true;
       setDesignId(cleanSnapshot.id);
@@ -2825,7 +2901,6 @@ function App() {
       setSelectedEdgeId(null);
       setHoveredConnection(null);
       setContextMenu(null);
-      setSitlPlan(null);
       setStatusMessage(message);
 
       if (cleanSnapshot.nodes.length > 0) {
@@ -2834,7 +2909,7 @@ function App() {
         }, 50);
       }
     },
-    [fitView]
+    [designId, fitView]
   );
 
   const canUndo = undoStack.length > 0;
@@ -2937,34 +3012,36 @@ function App() {
     };
   }, []);
 
-  const historySnapshot = useMemo(
-    () => createWorkspaceSnapshot(designId, designName, nodes, edges, settings, labSettings),
+  const historyEntry = useMemo(
+    () => createHistoryEntry({ id: designId, name: designName, nodes, edges, settings, lab: labSettings }),
     [designId, designName, edges, labSettings, nodes, settings]
   );
 
-  const workspaceContentKey = useMemo(() => createHistoryEntry(historySnapshot).serialized, [historySnapshot]);
+  const workspaceSaved = savedWorkspaceKey === historyEntry.serialized;
+  const sitlPlanInputKey = useMemo(() => JSON.stringify({
+    designId,
+    designName,
+    components: nodes.map(({ data }) => ({ type: data.componentType, label: data.label, properties: data.properties })),
+    settings: { ...settings, labTelemetryPort: telemetryPort }
+  }), [designId, designName, nodes, settings, telemetryPort]);
+  const sitlPlanStale = sitlPlanResult?.kind === "preview" && sitlPlanResult.inputKey !== sitlPlanInputKey;
+  const sitlPlan = sitlPlanStale ? null : sitlPlanResult?.plan;
 
   useEffect(() => {
-    setWorkspaceSaved(false);
-  }, [workspaceContentKey]);
-
-  useEffect(() => {
-    const nextEntry = createHistoryEntry(historySnapshot);
-
     if (historyApplyingRef.current) {
-      historyCurrentRef.current = nextEntry;
+      historyCurrentRef.current = historyEntry;
       historyApplyingRef.current = false;
       return;
     }
 
-    if (nextEntry.serialized === historyCurrentRef.current.serialized) {
+    if (historyEntry.serialized === historyCurrentRef.current.serialized) {
       return;
     }
 
     replaceUndoStack([...undoStackRef.current, historyCurrentRef.current].slice(-HISTORY_LIMIT));
     replaceRedoStack([]);
-    historyCurrentRef.current = nextEntry;
-  }, [historySnapshot, replaceRedoStack, replaceUndoStack]);
+    historyCurrentRef.current = historyEntry;
+  }, [historyEntry, replaceRedoStack, replaceUndoStack]);
 
   const handleUndo = useCallback(() => {
     const previousEntry = undoStackRef.current.at(-1);
@@ -3367,6 +3444,7 @@ function App() {
         setSelectedEdgeId(null);
         setEdges((currentEdges) => currentEdges.map((edge): DesignEdge => ({ ...edge, selected: false })));
         setTab("inspector");
+        setRightPanelMode("tools");
         setContextMenu(null);
       }
 
@@ -3406,6 +3484,7 @@ function App() {
         setSelectedNodeId(null);
         setNodes((currentNodes) => currentNodes.map((node): DesignNode => ({ ...node, selected: false })));
         setTab("inspector");
+        setRightPanelMode("tools");
         setContextMenu(null);
       }
 
@@ -4065,7 +4144,7 @@ function App() {
   };
 
   const handleRunScenario = () => {
-    const result = scenarioRunFor(nodes, edges, settings, performanceEstimate);
+    const result = scenarioRunFor(nodes, edges, settings, performanceEstimate, validation);
     setScenarioRunResult({ ...result, designKey: scenarioDesignKey });
     setStatusMessage(result.passed ? `${scenarioLabel(settings.testScenario)} scenario checks passed` : `${scenarioLabel(settings.testScenario)} scenario needs attention`);
     setCheckStatusScope("scenario");
@@ -4141,25 +4220,31 @@ function App() {
     }
   };
 
-  const applyWorkspaceDesign = (design: UavDesign, message: string) => {
+  const applyWorkspaceDesign = (design: UavDesign, message: string, fromSavedSnapshot = false) => {
     const normalized = normalizeDesignPayload(design, design.name);
+    const id = normalized.id ?? crypto.randomUUID();
+    const lab = labSettingsWithDefaults(normalized.lab);
+    workspaceGenerationRef.current += 1;
+
     setReviewSelection(null);
-    setDesignId(normalized.id);
+    setDesignId(id);
     setDesignName(normalized.name);
     setNodes(normalized.nodes.map((node): DesignNode => ({ ...node, selected: false })));
     setEdges(normalized.edges.map((edge): DesignEdge => ({ ...edge, selected: false })));
-    setSettings(settingsWithDefaults(normalized.settings));
+    setSettings(normalized.settings);
     if (!telemetryStatus?.listener.active) setTelemetryPort(normalized.settings.labTelemetryPort ?? 14552);
-    setLabSettings(labSettingsWithDefaults(normalized.lab));
+    setLabSettings(lab);
     setSelectedNodeId(normalized.nodes[0]?.id ?? null);
     setSelectedEdgeId(null);
     setHoveredConnection(null);
     setContextMenu(null);
     setTab("inspector");
-    setSitlPlan(null);
+    setSitlPlanResult(null);
     setScenarioRunResult(null);
     setImportedMission(null);
-    setWorkspaceSaved(false);
+    if (fromSavedSnapshot) {
+      setSavedWorkspaceKey(createHistoryEntry({ ...normalized, id, lab }).serialized);
+    }
     setWorkflowStage("integrate");
     setStatusMessage(message);
     if (normalized.nodes.length > 0) {
@@ -4187,29 +4272,6 @@ function App() {
     applyWorkspaceDesign(createStarterDesign(), "Workspace reset to starter design");
   };
 
-  const handleSaveWorkspaceFile = async (design = currentDesign()) => {
-    try {
-      const workspaceFile = saqWorkspaceFor(design);
-      const result = await saveTextToUserFile(
-        `${safeFileName(design.name)}.saq`,
-        JSON.stringify(workspaceFile, null, 2),
-        "application/vnd.ardupilot-uav-lab.saq+json",
-        "ArduPilot UAV Lab workspace"
-      );
-
-      if (result === "cancelled") {
-        setStatusMessage("Save cancelled");
-        return result;
-      }
-
-      setStatusMessage(result === "saved" ? "Workspace saved to selected location" : "Workspace downloaded");
-      return result;
-    } catch (error) {
-      setStatusMessage(error instanceof Error ? error.message : "Workspace save failed");
-      return "cancelled";
-    }
-  };
-
   const handleLoadWorkspaceClick = () => {
     workspaceFileInputRef.current?.click();
   };
@@ -4225,34 +4287,48 @@ function App() {
       if (file.size > 10 * 1024 * 1024) throw new Error("Workspace files must be 10 MB or smaller.");
       const payload = JSON.parse(await file.text());
       const loadedDesign = normalizeDesignPayload(payload, file.name.replace(/\.saq$/i, ""));
-      applyWorkspaceDesign(loadedDesign, `${file.name} loaded`);
+      applyWorkspaceDesign(loadedDesign, `${file.name} loaded`, true);
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : "Could not load the selected workspace file");
     }
   };
 
   const handleSave = async () => {
+    // Serialize the file and library writes so a slower save cannot replace a newer revision.
+    if (workspaceSavePendingRef.current) return;
+    workspaceSavePendingRef.current = true;
+
+    const generation = workspaceGenerationRef.current;
     const design = currentDesign();
+    const savedKey = historyEntry.serialized;
+    const report = (message: string) => {
+      if (workspaceGenerationRef.current === generation) setStatusMessage(message);
+    };
 
     try {
-      const fileResult = await handleSaveWorkspaceFile(design);
+      const fileResult = await saveTextToUserFile(
+        `${safeFileName(design.name)}.saq`,
+        JSON.stringify(saqWorkspaceFor(design), null, 2),
+        "application/vnd.ardupilot-uav-lab.saq+json",
+        "ArduPilot UAV Lab workspace"
+      );
       if (fileResult === "cancelled") {
-        setWorkspaceSaved(false);
-        return false;
+        report("Save cancelled");
+        return;
       }
 
+      if (workspaceGenerationRef.current === generation) setSavedWorkspaceKey(savedKey);
+      report(fileResult === "saved" ? "Workspace saved to selected location" : "Workspace downloaded");
+
       try {
-        const result = await saveDesign(design);
-        setDesignId(result.design.id);
+        await saveDesign(design);
       } catch (error) {
-        setStatusMessage(`Workspace file saved, but the local library could not be updated: ${error instanceof Error ? error.message : "API unavailable"}`);
+        report(`Workspace file saved, but the local library could not be updated: ${error instanceof Error ? error.message : "API unavailable"}`);
       }
-      setWorkspaceSaved(true);
-      return true;
     } catch (error) {
-      setStatusMessage(error instanceof Error ? error.message : "Workspace save failed");
-      setWorkspaceSaved(false);
-      return false;
+      report(error instanceof Error ? error.message : "Workspace save failed");
+    } finally {
+      workspaceSavePendingRef.current = false;
     }
   };
 
@@ -4495,53 +4571,63 @@ function App() {
   };
 
   const handlePlan = async () => {
+    const generation = workspaceGenerationRef.current;
     setSitlAction("planning");
     try {
       const design = currentDesign();
       const result = await buildSitlPlan({ ...design, settings: { ...design.settings, labTelemetryPort: telemetryPort } });
-      setSitlPlan(result.plan);
-      if (!result.plan.available) {
-        setManualSimLocationOpen(true);
-        setStatusMessage("SITL plan generated, but sim_vehicle.py must be located before firmware can be built");
-      } else {
-        setStatusMessage(`SITL plan ready for ${result.plan.source ?? "detected"} runtime`);
-      }
+      if (workspaceGenerationRef.current !== generation) return;
+      setSitlPlanResult({ kind: "preview", inputKey: sitlPlanInputKey, plan: result.plan });
+      setStatusMessage(result.plan.available
+        ? "SITL plan generated"
+        : "Draft SITL plan generated. Locate sim_vehicle.py to launch it.");
     } catch (error) {
-      setStatusMessage(error instanceof Error ? error.message : "Could not generate the SITL plan");
+      if (workspaceGenerationRef.current === generation) {
+        setSitlPlanResult((current) => current?.kind === "preview" ? null : current);
+        setStatusMessage(error instanceof Error ? error.message : "Could not generate the SITL plan");
+      }
     } finally {
       setSitlAction(null);
     }
   };
 
   const handleLaunch = async () => {
+    const generation = workspaceGenerationRef.current;
     setSitlAction("launching");
     setStatusMessage(settings.sitlRebuild === false ? "Starting SITL with the existing autopilot build..." : "Starting firmware build with sim_vehicle.py...");
     try {
       const located = await locateSimVehicle(settings.simVehiclePath);
       setSystemStatus(located);
+      if (workspaceGenerationRef.current !== generation) return false;
       if (!located.sitl.available) {
         setManualSimLocationOpen(true);
         setStatusMessage("sim_vehicle.py was not found. Locate the file or ArduPilot checkout to build firmware.");
         return false;
       }
       if (located.sitl.configPath && located.sitl.configPath !== settings.simVehiclePath) {
-        setSettings((current) => ({ ...current, simVehiclePath: located.sitl.configPath! }));
+        setSettings((current) => current.simVehiclePath === settings.simVehiclePath
+          ? { ...current, simVehiclePath: located.sitl.configPath! }
+          : current);
       }
       const result = await launchSitl({
         ...currentDesign(),
         settings: { ...settings, labTelemetryPort: telemetryPort, simVehiclePath: located.sitl.configPath ?? settings.simVehiclePath }
       });
-      setSitlPlan(result.plan);
-      if (settings.sitlWipeOnLaunch === true) {
-        setSettings((current) => ({ ...current, sitlWipeOnLaunch: false }));
+      if (workspaceGenerationRef.current === generation) {
+        setSitlPlanResult({ kind: "launch", plan: result.plan });
+        if (settings.sitlWipeOnLaunch === true) {
+          setSettings((current) => ({ ...current, sitlWipeOnLaunch: false }));
+        }
+        setStatusMessage(`SITL launch started as PID ${result.pid}. Telemetry uses UDP ${result.plan.telemetry?.port ?? telemetryPort}; launch output is available in Logs.`);
       }
-      setStatusMessage(`SITL launch started as PID ${result.pid}. Telemetry uses UDP ${result.plan.telemetry?.port ?? telemetryPort}; launch output is available in Logs.`);
       refreshLogs();
       return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : "Firmware build and SITL launch failed";
-      if (/sim_vehicle\.py|not found/i.test(message)) setManualSimLocationOpen(true);
-      setStatusMessage(message);
+      if (workspaceGenerationRef.current === generation) {
+        if (/sim_vehicle\.py|not found/i.test(message)) setManualSimLocationOpen(true);
+        setStatusMessage(message);
+      }
       return false;
     } finally {
       setSitlAction(null);
@@ -4688,7 +4774,6 @@ function App() {
     handleRedo,
     handleResetWorkspace,
     handleSave,
-    handleSaveWorkspaceFile,
     handleUndo,
     manualSimLocationOpen,
     reviewSelection,
@@ -4767,10 +4852,6 @@ function App() {
     openToolPanel(stage === "verify" ? "validation" : "simulation");
   };
 
-  const handleSaveAndMark = async () => {
-    if (await handleSave()) setWorkspaceSaved(true);
-  };
-
   const handleCompleteIntegration = () => {
     if (workflowStage === "define" || workflowStage === "airframe" || workflowStage === "systems") {
       handleRunbookStage(workflowStage);
@@ -4839,11 +4920,8 @@ function App() {
         designName={designName}
         designSaved={workspaceSaved}
         stage={workflowStage}
-        onDesignNameChange={(value) => {
-          setDesignName(value);
-          setWorkspaceSaved(false);
-        }}
-        onSave={() => void handleSaveAndMark()}
+        onDesignNameChange={setDesignName}
+        onSave={() => void handleSave()}
         onComplete={handleCompleteIntegration}
         onUndo={handleUndo}
         onRedo={handleRedo}
@@ -5521,6 +5599,7 @@ function App() {
               <SimulationPreview nodes={nodes} settings={settings} score={validation.score} />
 
               <SitlLaunchSettings settings={settings} port={telemetryPort} listenerActive={Boolean(telemetryStatus?.listener.active)}
+                launching={sitlAction === "launching"}
                 onChange={(patch) => setSettings((current) => ({ ...current, ...patch }))}
                 onPortChange={(port) => { setTelemetryPort(port); setSettings((current) => ({ ...current, labTelemetryPort: port })); }} />
 
@@ -5571,6 +5650,7 @@ function App() {
                 <h2>sim_vehicle.py</h2>
                 <div className="path-row">
                   <input
+                    aria-label="sim_vehicle.py location"
                     value={settings.simVehiclePath}
                     onChange={(event) => setSettings({ ...settings, simVehiclePath: event.target.value })}
                     placeholder="File path or ArduPilot checkout folder"
@@ -5656,9 +5736,10 @@ function App() {
                     />
                   </label>
                 </div>
-                <label className="field">
+                <label className="field" htmlFor="sitl-swarm-layout">
                   <span>Layout</span>
                   <select
+                    id="sitl-swarm-layout"
                     value={settings.swarmLayout}
                     onChange={(event) => setSettings({ ...settings, swarmLayout: event.target.value as SimulationSettings["swarmLayout"] })}
                   >
@@ -5667,19 +5748,11 @@ function App() {
                     <option value="circle">Circle</option>
                   </select>
                 </label>
-                {sitlPlan?.swarm && sitlPlan.swarm.count > 1 ? (
-                  <div className="swarm-map">
-                    {sitlPlan.swarm.vehicles.map((vehicle) => (
-                      <span key={vehicle.sysid}>
-                        #{vehicle.sysid} {vehicle.x},{vehicle.y} m
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
               </section>
 
               <section className="mission-test">
-                <h2>Mission Test</h2>
+                <h2>Offline scenario checks</h2>
+                <p className="scenario-note">Review the design and scenario inputs here. Use a simulator run to observe vehicle behavior.</p>
                 <label className="field">
                   <span>Scenario</span>
                   <select
@@ -5751,8 +5824,9 @@ function App() {
                     </span>
                     <input
                       type="number"
-                      min={1}
-                      max={80}
+                      min={0.1}
+                      max={100}
+                      step={0.1}
                       value={settings.batteryLowPercent}
                       onChange={(event) => setSettings({ ...settings, batteryLowPercent: Number(event.target.value) })}
                     />
@@ -5764,8 +5838,9 @@ function App() {
                     </span>
                     <input
                       type="number"
-                      min={0}
-                      max={79}
+                      min={0.1}
+                      max={99.9}
+                      step={0.1}
                       value={settings.batteryCriticalPercent}
                       onChange={(event) => setSettings({ ...settings, batteryCriticalPercent: Number(event.target.value) })}
                     />
@@ -5807,13 +5882,13 @@ function App() {
                 </button>
                 {scenarioRunResult && !currentScenarioRunResult ? <p className="scenario-note" role="status">Design changed since the last run. Run scenario checks again for the current design.</p> : null}
                 {currentScenarioRunResult ? (
-                  <div className={`scenario-run-card ${currentScenarioRunResult.passed ? "ok" : "bad"}`}>
+                  <div className={`scenario-run-card ${currentScenarioRunResult.passed ? "ok" : "bad"}`} role="region" aria-label="Offline scenario result">
                     <strong>
-                      {scenarioLabel(currentScenarioRunResult.scenario)} {currentScenarioRunResult.passed ? "passed" : "needs attention"}
+                      {scenarioLabel(currentScenarioRunResult.scenario)} {currentScenarioRunResult.passed ? "checks passed" : "needs attention"}
                     </strong>
                     {currentScenarioRunResult.checks.map((check) => (
                       <p key={check.label}>
-                        <span>{check.passed ? "PASS" : "CHECK"}</span>
+                        <span>{check.status.toUpperCase()}</span>
                         {check.label}: {check.detail}
                       </p>
                     ))}
@@ -5927,10 +6002,20 @@ function App() {
                 </button>
               </div>
 
+              {sitlPlanStale ? <p className="scenario-note" role="status">Simulation inputs changed. Select Plan to generate an updated command.</p> : null}
               {sitlPlan ? (
-                <section className="command-box">
-                  <h2>Command</h2>
+                <section className="command-box" aria-labelledby="sitl-plan-heading">
+                  <h2 id="sitl-plan-heading">{sitlPlanResult?.kind === "launch" ? "Last SITL launch" : sitlPlan.available ? "SITL plan" : "Draft SITL plan"}</h2>
+                  <p>{sitlPlan.headless === false ? "External windows requested" : "Headless"}{sitlPlan.telemetry ? ` · Telemetry UDP ${sitlPlan.telemetry.host}:${sitlPlan.telemetry.port}` : ""}</p>
+                  {sitlPlanResult?.kind === "launch" ? <p>Command used for the last managed launch.</p> : null}
                   <code>{sitlPlan.commandLine}</code>
+                  {sitlPlan.swarm && sitlPlan.swarm.count > 1 ? (
+                    <div className="swarm-map" role="group" aria-label="External simulator offsets">
+                      {sitlPlan.swarm.vehicles.map((vehicle) => (
+                        <span key={vehicle.sysid}>#{vehicle.sysid} {vehicle.x},{vehicle.y} m</span>
+                      ))}
+                    </div>
+                  ) : null}
                   {sitlPlan.notes.map((note) => (
                     <p key={note}>{note}</p>
                   ))}
@@ -6038,7 +6123,7 @@ function App() {
             onOpenSimulation={() => openToolPanel("simulation")}
           />}
           {tab === "files" && <WorkspaceFilesPanel
-            onLoad={(design) => applyWorkspaceDesign(design, `${design.name} opened from saved workspaces`)}
+            onLoad={(design) => applyWorkspaceDesign(design, `${design.name} opened from saved workspaces`, true)}
             onBrowse={handleLoadWorkspaceClick} onSave={() => void handleSave()}
           />}
           {tab === "compare" && (
@@ -6145,8 +6230,8 @@ function App() {
         domainLabel={activeDomainView.label}
         designSaved={workspaceSaved}
         validationReady={validation.counts.error === 0 && domainSummary.completed === domainSummary.total}
-        simulationRan={Boolean(currentScenarioRunResult)}
-        onSave={() => void handleSaveAndMark()}
+        scenarioStatus={currentScenarioRunResult ? currentScenarioRunResult.passed ? "passed" : "attention" : "pending"}
+        onSave={() => void handleSave()}
         onOpenValidation={() => openToolPanel("validation")}
         onOpenSimulation={() => openToolPanel("simulation")}
       />

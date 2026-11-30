@@ -1,4 +1,5 @@
-import { mkdir, opendir, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, opendir, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isIP } from "node:net";
@@ -260,7 +261,7 @@ export function parseCustomRuntimePath(value) {
   return { source: "native", path: input };
 }
 
-async function discoverSimVehicle(customPath) {
+export async function discoverSimVehicle(customPath, { platform = process.platform, listDistributions = wslDistributions, findWsl = searchWsl } = {}) {
   const notes = [];
   const searched = [];
   let distros;
@@ -268,19 +269,23 @@ async function discoverSimVehicle(customPath) {
   if (customPath && String(customPath).trim()) {
     const requested = parseCustomRuntimePath(customPath);
     searched.push("configured location");
-    if (requested.source === "native" || (requested.source === "posix" && process.platform !== "win32")) {
+    if (requested.source === "native" || (requested.source === "posix" && platform !== "win32")) {
       const custom = await resolveSimVehiclePath(requested.path);
       if (custom) return nativeDetection(custom, searched);
     } else if (requested.source === "cygwin") {
       const custom = await searchCygwin(requested.path);
       if (custom) return { ...custom, searched };
-    } else {
+    } else if (platform === "win32") {
       if (requested.source === "posix") {
         const cygwin = await searchCygwin(requested.path);
         if (cygwin) return { ...cygwin, searched };
       }
-      distros = await wslDistributions();
-      const wsl = await searchWsl(distros, requested.source === "wsl" ? requested : { path: requested.path });
+      if (requested.distro) {
+        const direct = await findWsl([requested.distro], requested);
+        if (direct) return { ...direct, searched };
+      }
+      distros = await listDistributions();
+      const wsl = await findWsl(distros, requested);
       if (wsl) return { ...wsl, searched };
     }
     notes.push("The configured location was not found; automatic discovery continued.");
@@ -295,7 +300,7 @@ async function discoverSimVehicle(customPath) {
     path.join(os.homedir(), "Documents", "ardupilot"),
     path.join(os.homedir(), "Desktop", "ardupilot"),
     path.join(os.homedir(), "Downloads", "ardupilot"),
-    ...(process.platform === "win32" ? ["C:\\ardupilot", "C:\\ArduPilot"] : ["/opt/ardupilot"])
+    ...(platform === "win32" ? ["C:\\ardupilot", "C:\\ArduPilot"] : ["/opt/ardupilot"])
   ].filter(Boolean);
   for (const root of roots) {
     const candidate = await resolveSimVehiclePath(root);
@@ -312,14 +317,14 @@ async function discoverSimVehicle(customPath) {
   ]);
   if (nested) return nativeDetection(nested, searched, notes);
 
-  if (process.platform === "win32") {
+  if (platform === "win32") {
     searched.push("Cygwin installations");
     const cygwin = await searchCygwin();
     if (cygwin) return { ...cygwin, notes, searched };
 
     searched.push("WSL distributions");
-    distros ??= await wslDistributions();
-    const wsl = await searchWsl(distros);
+    distros ??= await listDistributions();
+    const wsl = await findWsl(distros);
     if (wsl) return { ...wsl, notes, searched };
   }
 
@@ -890,16 +895,24 @@ export function generateParamExplanation(design) {
   return explanations;
 }
 
-export async function writeParamFile(design, { simulator = false } = {}) {
-  await mkdir(exportsDir, { recursive: true });
+export async function writeParamFile(design, { simulator = false, managedLaunch = false } = {}) {
   const safeName = String(design.name || "uav-design")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
-  const fileName = `${safeName || "uav-design"}${simulator ? ".sitl" : ""}.param`;
+  const fileName = managedLaunch
+    ? `sitl-launch-${randomUUID()}.param`
+    : `${safeName || "uav-design"}${simulator ? ".sitl" : ""}.param`;
   const target = path.join(exportsDir, fileName);
-  const content = simulator ? generateSitlParamContent(design) : generateParamContent(design);
-  await writeFile(target, content, "utf8");
+  const temporaryTarget = path.join(exportsDir, `.param-${randomUUID()}.tmp`);
+  const content = simulator || managedLaunch ? generateSitlParamContent(design) : generateParamContent(design);
+  await mkdir(exportsDir, { recursive: true });
+  try {
+    await writeFile(temporaryTarget, content, { encoding: "utf8", flag: "wx" });
+    await rename(temporaryTarget, target);
+  } finally {
+    await rm(temporaryTarget, { force: true });
+  }
   return { fileName, path: target, content };
 }
 
@@ -941,7 +954,7 @@ export function sitlWindowArgs(settings) {
   ];
 }
 
-export async function buildSitlPlan(design, { telemetryListener } = {}) {
+export async function buildSitlPlan(design, { telemetryListener, managedLaunch = false } = {}) {
   const settings = design.settings ?? {};
   const groundStations = gcsOutputs(settings);
   const gcsBridge = { tcp: gcsBridgeOptions(settings), outputs: groundStations };
@@ -955,7 +968,18 @@ export async function buildSitlPlan(design, { telemetryListener } = {}) {
   if (!Number.isFinite(speedup) || speedup <= 0) {
     throw invalidSetting("Simulation speed must be a finite number greater than zero.");
   }
+  const vehicle = settings.vehicle || "ArduCopter";
+  if (typeof vehicle !== "string" || !vehicle.trim() || /[\0\r\n]/.test(vehicle)) {
+    throw invalidSetting("Select a valid SITL vehicle.");
+  }
+  const locationName = settings.locationName ?? "";
+  if (typeof locationName !== "string" || /[\0\r\n]/.test(locationName)) {
+    throw invalidSetting("SITL location name must be on one line.");
+  }
   const detection = await findSimVehicle(settings.simVehiclePath);
+  if (managedLaunch && !detection.available) {
+    throw Object.assign(new Error("sim_vehicle.py was not found after searching native paths, Cygwin, and WSL. Locate the file or ArduPilot checkout and try again."), { statusCode: 409 });
+  }
   let display;
   if (detection.available && settings.sitlHeadless === false) {
     display = await probeRuntimeDisplay(detection);
@@ -967,42 +991,12 @@ export async function buildSitlPlan(design, { telemetryListener } = {}) {
   // local GCS ports, so WSL NAT and MAVProxy's ownership of TCP 5760 cannot steal
   // Mission Planner's UDP or TCP connection.
   const outputs = [...groundStations, { id: "uav-lab", name: "UAV Lab telemetry", host: telemetry.host, port }];
-  const vehicle = settings.vehicle || "ArduCopter";
   const selectedFrame = settings.frame || "quad-x";
   const frame =
     settings.physicsBackend === "json"
       ? `JSON:${jsonHost}`
       : simulatorFrameForFrame(selectedFrame);
-  const paramFile = await writeParamFile(design, { simulator: true });
-  const launcher = launcherFor(detection);
-  const runtimeParamFile = await runtimePathFor(paramFile.path, detection);
   const swarm = buildSwarmLayout(settings);
-
-  const args = [
-    ...launcher.prefixArgs,
-    "-v",
-    vehicle,
-    "-f",
-    frame,
-    ...windowArgs,
-    `--add-param-file=${runtimeParamFile}`,
-    `--out=udp:${telemetry.host}:${telemetry.port}`
-  ];
-
-  if (swarm.count > 1) {
-    args.push(`--count=${swarm.count}`, "--auto-sysid");
-  }
-
-  if (speedup !== 1) {
-    args.push(`--speedup=${speedup}`);
-  }
-
-  if (settings.locationName) {
-    args.push("-L", settings.locationName);
-  }
-
-  const commandLine = [launcher.command, ...args].map(shellQuote).join(" ");
-  const cwd = launcher.hostCwd;
   const notes = [...detection.notes];
   const batterySpec = batteryForExport(firstNode(design, "battery"));
   notes.push(`SITL battery starts at ${Number(batterySpec.fullVoltageV.toFixed(3))} V with ${batterySpec.capacityAh} Ah, matching the installed pack. Stop and relaunch SITL after changing the battery; a triggered ArduPilot battery failsafe remains latched until reboot.`);
@@ -1063,6 +1057,28 @@ export async function buildSitlPlan(design, { telemetryListener } = {}) {
   notes.push(`Mission Planner TCP: ${gcsBridge.tcp.host}:${gcsBridge.tcp.port}; the relay stays connected when SITL is reset. UDP: listen on an enabled GCS output port, or use UDPCl to 127.0.0.1:${port}. Mission Planner AutoConnect listens on UDP 14550 and 14551 together, so keep only one of those enabled for it; each port can belong to only one ground station.`);
   notes.push("Do not connect Mission Planner to TCP 5760: MAVProxy owns that simulator port, so Mission Planner connects but never receives a heartbeat.");
 
+  const launcher = launcherFor(detection);
+  const paramFile = await writeParamFile(design, { simulator: true, managedLaunch });
+  const runtimeParamFile = await runtimePathFor(paramFile.path, detection);
+  const args = [
+    ...launcher.prefixArgs,
+    "-v", vehicle,
+    "-f", frame,
+    ...windowArgs,
+    `--add-param-file=${runtimeParamFile}`,
+    `--out=udp:${telemetry.host}:${telemetry.port}`
+  ];
+  if (swarm.count > 1) {
+    args.push(`--count=${swarm.count}`, "--auto-sysid");
+  }
+  if (speedup !== 1) {
+    args.push(`--speedup=${speedup}`);
+  }
+  if (locationName) {
+    args.push("-L", locationName);
+  }
+  const commandLine = [launcher.command, ...args].map(shellQuote).join(" ");
+
   return {
     available: detection.available,
     source: detection.source,
@@ -1074,7 +1090,7 @@ export async function buildSitlPlan(design, { telemetryListener } = {}) {
     command: launcher.command,
     args,
     commandLine,
-    cwd,
+    cwd: launcher.hostCwd,
     displayCwd: launcher.displayCwd,
     paramFile: paramFile.path,
     outputs,

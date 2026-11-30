@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { generateBomCsvArtifact, generateBomHtmlArtifact, generateGazeboPluginFiles, generateJsonBridgeArtifact, generateSimulatorBundleArtifact } from "./artifacts.js";
+import { generateBomCsvArtifact, generateBomHtmlArtifact, generateGazeboPluginFiles, generateGazeboWorldArtifact, generateJsonBridgeArtifact, generateSimulatorBundleArtifact } from "./artifacts.js";
 import { batteryMetrics } from "./batteryModel.js";
 
 async function bindPeer(port = 0) {
@@ -199,6 +199,18 @@ test("simulator bundles contain runnable JSON modules and explain Gazebo integra
   const readme = generateGazeboPluginFiles(design).find((file) => file.name === "README.md").content;
   assert.match(readme, /currently log the configured settings/);
   assert.match(readme, /Successful compilation verifies the helper build only/);
+});
+
+test("Gazebo world marks each configured position with static link and heading geometry", () => {
+  const artifact = generateGazeboWorldArtifact({ name: "Synthetic layout", settings: { swarmCount: 2, swarmLayout: "line", swarmSpacingM: 20 } });
+  const models = [...artifact.content.matchAll(/<model name="(uav_\d+)">([\s\S]*?)<\/model>/g)];
+  assert.deepEqual(models.map(([, name]) => name), ["uav_1", "uav_2"]);
+  for (const [index, x] of [-10, 10].entries()) {
+    const model = models[index][2];
+    assert.ok(model.includes(`<pose>${x} 0 0 0 0 0</pose>`));
+    assert.match(model, /<static>true<\/static>/);
+    assert.match(model, /<link name="position_marker">[\s\S]*<visual name="position">[\s\S]*<geometry><cylinder>[\s\S]*<visual name="heading">[\s\S]*<geometry><box>[\s\S]*<\/link>/);
+  }
 });
 
 function batteryBomDesign(properties = {}) {

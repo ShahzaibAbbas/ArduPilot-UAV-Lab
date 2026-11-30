@@ -113,7 +113,28 @@ try {
   await page.getByLabel("Select 3D component").selectOption("fc-1");
   await position.fill("4");
   await position.press("Enter");
-  await page.getByLabel("Load workspace file", { exact: true }).setInputFiles({
+
+  const workspaceInput = page.getByLabel("Load workspace file", { exact: true });
+  for (const [name, payload, message] of [
+    ["unrelated.json", {}, "The workspace design must contain component and connection lists."],
+    ["array.json", [], "The selected file is not a valid SAQ workspace."],
+    ["unknown-format.saq", { ...workspace, format: "different.workspace" }, "The selected file uses an unrecognized workspace format."],
+    ["future-version.saq", { ...workspace, version: workspace.version + 1 }, "The selected file uses an unsupported SAQ workspace version."],
+    ["invalid-settings.json", { nodes: [], edges: [], settings: [] }, "The workspace design contains invalid settings."]
+  ]) {
+    await workspaceInput.setInputFiles({ name, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(payload)) });
+    await page.getByText(message, { exact: true }).waitFor();
+    assert.equal(await position.inputValue(), "4", `${name} changed the current workspace`);
+  }
+
+  const legacyDesign = { name: "Legacy empty workspace", nodes: [], edges: [] };
+  await workspaceInput.setInputFiles({
+    name: "legacy-empty.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(legacyDesign))
+  });
+  await page.getByText("legacy-empty.json loaded", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "Project name" }).inputValue(), legacyDesign.name);
+
+  await workspaceInput.setInputFiles({
     name: "smoke-roundtrip.saq", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(workspace))
   });
   await page.getByLabel("Select 3D component").selectOption("fc-1");

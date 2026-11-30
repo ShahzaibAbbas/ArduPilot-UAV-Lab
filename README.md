@@ -24,9 +24,11 @@ npm run app
 
 The API, Vite proxy, and browser launcher use these settings consistently. The ports must differ. MAVLink uses a separate UDP listener (default `14552`); ground-station outputs default to UDP `14550` and `14551`. Stop the listener before changing its port. Configured destinations do not prove a ground station is connected. See [workbench verification and limitations](docs/WORKBENCH_REDESIGN.md).
 
-SITL launch starts the existing telemetry reader and adds its UDP destination automatically. It keeps an active reader's port and resolves the Windows host address for WSL NAT networking. Launch defaults to no external windows; the Simulation panel's embedded MAVProxy console captures managed output and accepts bounded MAVProxy commands, while unchecking the option requests native map/console windows when the host has GUI support. Managed WSL sessions use private temporary state and clean up their own Linux descendants when stopped or when the API disconnects.
+SITL launch starts the existing telemetry reader and adds its UDP destination automatically. It keeps an active reader's port and resolves the Windows host address for WSL NAT networking. Launch defaults to no external windows. The embedded MAVProxy console captures managed output, and the external-windows option requests native map and console windows when the host has GUI support. **Plan** shows a draft even without an installed runtime and asks for a fresh plan when simulation inputs change. The last managed launch command is labeled separately. Each launch uses its own temporary parameter file, which is cleaned up when the process exits.
 
-Run `npm test` and `npm run build` for automated verification; development checks use Node.js 22 or newer, matching CI. With the app running, `npm run test:smoke` checks the main workflows and `npm run test:airframes` checks all 13 fixed-wing/rover presets and representative save/load round trips. `npm run test:sitl` is an opt-in integration check against an installed simulator: it launches a private API and disarmed ArduCopter, verifies telemetry, a version response, mission download, trace exports, and shutdown. It refuses to run beside an existing simulator and uses the existing binary unless `UAV_LAB_SITL_REBUILD=1` is set.
+Run `npm test` and `npm run build` for automated verification. With the app running, `npm run test:smoke` checks the main workflows and `npm run test:airframes` checks all 13 fixed-wing and Rover presets and representative save/load round trips. `npm run test:simulation` checks SITL controls against mocked endpoints, and `npm run test:scenarios` exercises all six offline readiness scenarios. Each scenario reports passed checks, inputs that need attention, and checks it skipped.
+
+`npm run test:sitl` is an opt-in integration check against an installed simulator. It starts an isolated, disarmed ArduCopter and verifies telemetry, a version response, mission download, trace exports, shutdown, and temporary parameter cleanup. Set `UAV_LAB_SITL_VEHICLE` to `ArduPlane` or `Rover` to select another installed firmware. The check refuses to run beside an existing simulator and uses the existing binary unless `UAV_LAB_SITL_REBUILD=1` is set.
 
 The **Mission** panel imports, uploads, downloads, and saves QGC WPL 110 routes. Browser imports and backend transfers share the same file validation, with a 2 MiB / 5,000-item limit. Single-point and stationary routes are accepted; local-coordinate routes retain their coordinates without inventing a global distance. A header-only empty mission is explicitly labeled because uploading it clears the vehicle route. **Use generated route** restores the design-based upload. Transfer controls lock while a request starts or sync runs, and delayed status responses cannot overwrite a newer transfer. Run `npm run test:mission` with the app running for isolated browser checks; all mission traffic in that check is synthetic.
 
@@ -154,7 +156,7 @@ Architecture and limitations are documented in `docs/3D_LAB_ARCHITECTURE.md`, `d
 
 ## Software update button
 
-Use the top-bar Update button when the app folder was cloned from Git. The backend updates conservatively with `git pull --ff-only`, refreshes npm packages with `npm install`, and compiles the app with `npm run build`.
+Open **Inspect** and select **Check for software updates** in the inspector toolbar when the app folder was cloned from Git. The backend runs `git pull --ff-only`, refreshes npm packages with `npm install`, and compiles the app with `npm run build`.
 
 If the app was copied as a ZIP or upload package without a `.git` folder, the button will show a message that a Git checkout is required.
 
@@ -164,7 +166,7 @@ Use the workspace toolbar in either 2D or 3D to start a new mission, reset to th
 
 The generated mission workspace includes a protected battery → fuse → PDB → power-module path, a documented wiring harness, airframe and landing interfaces, ArduPilot flight control, navigation, telemetry, status/failsafe hardware, frame-matched propulsion, and the mission systems selected in the wizard.
 
-Saved workspace files use the `.saq` extension. The file is JSON with a small format header and the current design payload, including components, links, settings, and product specifications.
+Saved workspace files use the `.saq` extension. The file is JSON with a small format header and the current design payload, including components, links, settings, and product specifications. Browse also opens legacy design JSON with component and connection lists. A workspace retains the same ID in exported files and the local library. The saved indicator follows the revision you saved, including when you undo edits back to that revision.
 
 ## Upload rules
 
@@ -178,9 +180,9 @@ npm run build
 npm run github:upload
 ```
 
-The command creates a fresh versioned staging folder and ZIP in `github uploading/`, plus an identical recovery ZIP in `backups/`. It includes documentation, launchers, CI, and a SHA-256 file manifest. It excludes dependencies, build output, runtime data, firmware binaries, environment files, keys, and local workspace reports. It works without Git and never overwrites an existing package. An optional `-- --version v0.1.0-my-release` sets a custom version.
+The command creates a fresh versioned staging folder and ZIP in `github uploading/`, plus an identical recovery ZIP in `backups/`. It includes documentation, launchers, CI, and a generated `SOURCE_MANIFEST.json` with SHA-256 hashes for that package. It excludes dependencies, build output, runtime data, firmware binaries, environment files, keys, and local workspace reports. It works without Git and never overwrites an existing package. An optional `-- --version v0.1.0-my-release` sets a custom version.
 
-Extract the ZIP and upload its **contents** to the repository root, including `.gitignore` and `.github/`. Uploading the ZIP itself only stores an archive on GitHub. Do not upload the staging or backup folders. See [the upgrade notes](docs/PHASE_1_UPGRADE.md) for the changes and validation scope.
+Extract the ZIP and upload the source files at the repository root, including `.gitignore` and `.github/`. Keep the generated manifest with its package for integrity checks. See [the upgrade notes](docs/PHASE_1_UPGRADE.md) for the changes and validation scope.
 
 ## ArduPilot SITL setup
 

@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { buildSitlPlan, coalesceRuntimeDiscovery, gcsOutputs, generateParamContent, generateParamExplanation, generateSitlParamContent, getSystemStatus, launcherFor, parseCustomRuntimePath, parseWslDistros, resolveSimVehiclePath, searchNativeCheckouts, windowsPathToWslPath } from "./sitl.js";
+import { buildSitlPlan, coalesceRuntimeDiscovery, discoverSimVehicle, gcsOutputs, generateParamContent, generateParamExplanation, generateSitlParamContent, getSystemStatus, launcherFor, parseCustomRuntimePath, parseWslDistros, resolveSimVehiclePath, searchNativeCheckouts, windowsPathToWslPath } from "./sitl.js";
 
 test("parses WSL distro output and ignores Docker's internal distro", () => {
   const output = "\uFEFFU\0b\0u\0n\0t\0u\0\r\n\0d\0o\0c\0k\0e\0r\0-\0d\0e\0s\0k\0t\0o\0p\0\r\n\0";
@@ -95,6 +96,75 @@ test("rejects invalid plan settings before searching runtimes or writing files",
   await assert.rejects(buildSitlPlan({ settings: { physicsBackend: "json", jsonHost: "127.0.0.1:9002" } }), { statusCode: 400 });
   await assert.rejects(buildSitlPlan({ settings: { speedup: Infinity } }), { statusCode: 400 });
   await assert.rejects(buildSitlPlan({ settings: { speedup: -1 } }), { statusCode: 400 });
+  await assert.rejects(buildSitlPlan({ settings: { vehicle: ["ArduCopter"] } }), { statusCode: 400 });
+  await assert.rejects(buildSitlPlan({ settings: { locationName: { name: "CMAC" } } }), { statusCode: 400 });
+});
+
+async function nativeSimulatorFixture(t) {
+  const temporaryDirectory = path.resolve(os.tmpdir());
+  const root = await mkdtemp(path.join(temporaryDirectory, "uav-lab-plan-"));
+  assert.equal(path.dirname(root), temporaryDirectory);
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const script = path.join(root, "sim_vehicle.py");
+  await writeFile(script, "# Native discovery fixture. Never executed.\n");
+  return script;
+}
+
+test("managed launch snapshots retain their own parameters after same-name previews", async (t) => {
+  const script = await nativeSimulatorFixture(t);
+  const design = batteryDesign({}, { simVehiclePath: script, windSpeedMps: 2, locationName: "Local test site" });
+  design.name = `isolated-sitl-plan-test-${randomUUID()}`;
+  const edited = { ...design, settings: { ...design.settings, windSpeedMps: 7 } };
+
+  async function planFor(workspace, managedLaunch) {
+    const plan = await buildSitlPlan(workspace, { managedLaunch });
+    t.after(() => rm(plan.paramFile, { force: true }));
+    assert.ok(plan.args.includes(`--add-param-file=${plan.paramFile}`));
+    return plan;
+  }
+
+  const launch = await planFor(design, true);
+  const [preview, nextLaunch] = await Promise.all([planFor(edited, false), planFor(edited, true)]);
+  assert.equal(new Set([launch.paramFile, preview.paramFile, nextLaunch.paramFile]).size, 3);
+  assert.ok(launch.args.includes("Local test site"));
+  assert.equal(await readFile(launch.paramFile, "utf8"), generateSitlParamContent(design));
+  assert.equal(await readFile(preview.paramFile, "utf8"), generateSitlParamContent(edited));
+  assert.equal(await readFile(nextLaunch.paramFile, "utf8"), generateSitlParamContent(edited));
+});
+
+test("SITL previews assemble options for native and external physics without running a simulator", async (t) => {
+  const script = await nativeSimulatorFixture(t);
+  const cases = [
+    { vehicle: "ArduCopter", frame: "hexa-x", simulatorFrame: "hexa", layout: "line", count: 1, speedup: 1 },
+    { vehicle: "ArduPlane", frame: "fixed-wing-flying-wing", simulatorFrame: "plane-elevon", layout: "grid", count: 4, speedup: 2.5 },
+    { vehicle: "Rover", frame: "rover-tracked", simulatorFrame: "rover-skid", layout: "circle", count: 5, speedup: 3 },
+    { vehicle: "ArduCopter", frame: "quad-x", simulatorFrame: "JSON:simulator.local", layout: "line", count: 2, speedup: 1, json: true }
+  ];
+
+  for (const { vehicle, frame, simulatorFrame, layout, count, speedup, json } of cases) {
+    const design = batteryDesign({}, {
+      vehicle, frame, simVehiclePath: script, physicsBackend: json ? "json" : "sitl", jsonHost: "simulator.local",
+      sitlHeadless: true, sitlRebuild: false, sitlWipeOnLaunch: true, locationName: "Test field", speedup,
+      swarmLayout: layout, swarmCount: count, swarmSpacingM: 12, gcsTargets: [], labTelemetryPort: 14552
+    });
+    design.name = `isolated-sitl-preview-test-${randomUUID()}`;
+    const plan = await buildSitlPlan(design, { telemetryListener: { active: true, port: 15552 } });
+    t.after(() => rm(plan.paramFile, { force: true }));
+    assert.equal(plan.headless, true);
+    assert.deepEqual(plan.telemetry, { host: "127.0.0.1", port: 15552, bindHost: "127.0.0.1" });
+    assert.deepEqual(plan.args, [
+      script, "-v", vehicle, "-f", simulatorFrame,
+      "--no-rebuild", "--wipe-eeprom", "--no-extra-ports", "--no-wsl2-network",
+      `--add-param-file=${plan.paramFile}`, "--out=udp:127.0.0.1:15552",
+      ...(count > 1 ? [`--count=${count}`, "--auto-sysid"] : []),
+      ...(speedup !== 1 ? [`--speedup=${speedup}`] : []),
+      "-L", "Test field"
+    ]);
+    const { vehicles, ...swarm } = plan.swarm;
+    assert.deepEqual(swarm, { count, layout, spacingM: 12 });
+    assert.deepEqual(vehicles.map(({ sysid }) => sysid), Array.from({ length: count }, (_, index) => index + 1));
+  }
 });
 
 test("WSL launch inherits Bash login setup and preserves paths as positional arguments", () => {
@@ -133,6 +203,39 @@ test("coalesces concurrent runtime probes but refreshes after completion and fai
   await assert.rejects(rejected("custom"), /probe failed/);
   await assert.rejects(rejected("custom"), /probe failed/);
   assert.equal(failures, 2);
+});
+
+test("probes an explicitly named WSL distribution before enumerating installed distributions", async () => {
+  const requested = { source: "wsl", distro: "Ubuntu-dev", path: "/home/pilot/ardupilot" };
+  const detected = { available: true, source: "wsl", distro: requested.distro };
+  const request = `wsl://${requested.distro}${requested.path}`;
+  const direct = await discoverSimVehicle(request, {
+    platform: "win32",
+    listDistributions: () => assert.fail("Named WSL runtime should not need enumeration"),
+    findWsl(distros, configured) {
+      assert.deepEqual(distros, [requested.distro]);
+      assert.deepEqual(configured, requested);
+      return detected;
+    }
+  });
+  assert.deepEqual(direct, { ...detected, searched: ["configured location"] });
+
+  const registeredName = "Ubuntu-Dev";
+  const attempts = [];
+  const fallback = await discoverSimVehicle(request, {
+    platform: "win32",
+    listDistributions() {
+      attempts.push("list");
+      return [registeredName];
+    },
+    findWsl(distros, configured) {
+      assert.deepEqual(configured, requested);
+      attempts.push(distros[0]);
+      return distros[0] === registeredName ? { ...detected, distro: registeredName } : undefined;
+    }
+  });
+  assert.deepEqual(attempts, [requested.distro, "list", registeredName]);
+  assert.equal(fallback.distro, registeredName);
 });
 
 function batteryDesign(properties = {}, settings = {}) {

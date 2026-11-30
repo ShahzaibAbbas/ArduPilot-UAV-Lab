@@ -321,7 +321,7 @@ interface LabEvidenceProps {
   domainLabel: string;
   designSaved: boolean;
   validationReady: boolean;
-  simulationRan: boolean;
+  scenarioStatus: "passed" | "attention" | "pending";
   onSave: () => void;
   onOpenValidation: () => void;
   onOpenSimulation: () => void;
@@ -331,7 +331,7 @@ export function LabEvidence({
   domainLabel,
   designSaved,
   validationReady,
-  simulationRan,
+  scenarioStatus,
   onSave,
   onOpenValidation,
   onOpenSimulation
@@ -346,7 +346,7 @@ export function LabEvidence({
       <div className="lab-evidence-track" aria-hidden="true">
         <span className="complete" />
         <span className={validationReady ? "complete" : "active"} />
-        <span className={simulationRan ? "complete" : ""} />
+        <span className={scenarioStatus === "passed" ? "complete" : scenarioStatus === "attention" ? "active" : ""} />
       </div>
       <div className="lab-evidence-items">
         <button type="button" onClick={onSave}>
@@ -362,7 +362,7 @@ export function LabEvidence({
         <button type="button" onClick={onOpenSimulation}>
           <span className="lab-evidence-index" aria-hidden="true">03</span>
           <Play size={24} aria-hidden="true" />
-          <span><strong>Simulation result</strong><small>Stage 6 · Run simulation</small><em>{simulationRan ? "Scenario recorded" : "Not run"}</em></span>
+          <span><strong>Offline scenario check</strong><small>Stage 6 · Run simulation</small><em>{scenarioStatus === "passed" ? "Checks passed" : scenarioStatus === "attention" ? "Needs attention" : "Not run"}</em></span>
         </button>
       </div>
     </section>
