@@ -176,8 +176,8 @@ const designSchema = z.object({
   name: z.string().trim().min(1).max(240),
   nodes: z.array(z.unknown()),
   edges: z.array(z.unknown()),
-  settings: z.record(z.unknown()),
-  lab: z.record(z.unknown()).optional()
+  settings: z.record(z.string(), z.unknown()),
+  lab: z.record(z.string(), z.unknown()).optional()
 });
 
 const locateSchema = z.object({
@@ -220,7 +220,7 @@ const customComponentSchema = z.object({
   baseType: z.string().min(1),
   summary: z.string().optional(),
   category: z.string().optional(),
-  properties: z.record(z.union([z.string(), z.number(), z.boolean()])).default({})
+  properties: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({})
 });
 
 const terminalRunSchema = z.object({
@@ -1186,8 +1186,9 @@ app.use((error, request, response, _next) => {
   }
 
   if (error instanceof z.ZodError) {
-    loggerWarn("api", "Validation error", { message: error.errors.map((entry) => entry.message).join("; ") });
-    response.status(400).json({ error: error.errors.map((entry) => entry.message).join("; ") });
+    const message = error.issues.map((entry) => entry.message).join("; ");
+    loggerWarn("api", "Validation error", { message });
+    response.status(400).json({ error: message });
     return;
   }
 
