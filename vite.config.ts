@@ -9,6 +9,8 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
+        // Keep Vite's shared preload helper outside the lazy 3D vendor chunk.
+        onlyExplicitManualChunks: true,
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
           if (id.includes("@xyflow")) return "flow-vendor";
