@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { configuredPort, runtimePorts, serverListenError } from "./runtimeConfig.js";
 import { prepareLocalFolders } from "./setup.js";
 import { closeOwnedProcesses, runOwnedFile, spawnOwnedProcess, stopProcessTree, waitForExit, waitForSpawn } from "./processLifecycle.js";
@@ -43,6 +43,27 @@ test("first launch prepares the folders required by file and export workflows", 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("log clearing keeps subsequent entries and log tail reads honor the UTF-8 byte budget", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "uav-logger-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const modulePath = path.join(root, "server", "logger.mjs");
+  await mkdir(path.dirname(modulePath));
+  await copyFile(path.join(projectRoot, "server", "logger.js"), modulePath);
+  const { addLog, clearLogs, listLogs, readLogFileTail } = await import(pathToFileURL(modulePath).href);
+  assert.equal(await readLogFileTail(), "");
+
+  addLog("info", "test", "before clear");
+  const cleared = clearLogs();
+  addLog("info", "test", "after clear 🙂");
+  await cleared;
+
+  assert.deepEqual(listLogs().map(({ message }) => message), ["after clear 🙂"]);
+  const lines = (await readLogFileTail()).trimEnd().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(lines.map(({ message }) => message), ["after clear 🙂"]);
+  assert.equal(await readLogFileTail(7), '🙂"}\n');
+  assert.equal(await readLogFileTail(5), '"}\n');
 });
 
 test("spawn handshake rejects a missing executable and stops a tracked child", async () => {
