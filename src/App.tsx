@@ -110,6 +110,7 @@ import {
   DomainStrip,
   LabEvidence,
   LabHeader,
+  LabWorkflow,
   type EngineeringDomainId,
   type EngineeringDomainView,
   type WorkflowStage
@@ -4928,6 +4929,17 @@ function App() {
         canUndo={canUndo}
         canRedo={canRedo}
       />
+      <LabEvidence
+        designSaved={workspaceSaved}
+        validationReady={validation.counts.error === 0 && domainSummary.completed === domainSummary.total}
+        openChecks={domainSummary.total - domainSummary.completed}
+        simulatorStatus={telemetryStatus?.gcsBridge?.upstreamConnected ? "SITL link active" : !systemStatus ? "Checking SITL" : systemStatus.sitl.available ? "SITL detected" : "SITL not detected"}
+        scenarioStatus={currentScenarioRunResult ? currentScenarioRunResult.passed ? "passed" : "attention" : "pending"}
+        onSave={() => void handleSave()}
+        onOpenValidation={() => openToolPanel("validation")}
+        onOpenSimulation={() => openToolPanel("simulation")}
+      />
+      <LabWorkflow stage={workflowStage} />
 
       <div className="compact-workspace-controls">
         <button type="button" className="compact-tools-trigger" aria-haspopup="dialog" aria-controls="workbench-tool-dialog" aria-expanded={mobileToolsOpen} onClick={() => setMobileToolsOpen(true)}><Menu size={18} aria-hidden="true" />Tools</button>
@@ -6224,16 +6236,6 @@ function App() {
         type="file"
         accept=".saq,application/json"
         onChange={handleComparisonFileSelected}
-      />
-
-      <LabEvidence
-        domainLabel={activeDomainView.label}
-        designSaved={workspaceSaved}
-        validationReady={validation.counts.error === 0 && domainSummary.completed === domainSummary.total}
-        scenarioStatus={currentScenarioRunResult ? currentScenarioRunResult.passed ? "passed" : "attention" : "pending"}
-        onSave={() => void handleSave()}
-        onOpenValidation={() => openToolPanel("validation")}
-        onOpenSimulation={() => openToolPanel("simulation")}
       />
 
       <nav className="compact-quicknav" aria-label="Mobile workspace shortcuts">

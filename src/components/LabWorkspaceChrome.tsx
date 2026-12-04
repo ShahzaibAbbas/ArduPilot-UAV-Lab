@@ -99,15 +99,12 @@ export function LabHeader({
   canUndo,
   canRedo
 }: LabHeaderProps) {
-  const stageIndex = Math.max(0, workflowStages.findIndex((candidate) => candidate.id === stage));
-  const activeStage = workflowStages[stageIndex];
   return (
     <header className="lab-topbar">
       <div className="lab-brand">
         <img src="/uas-doctoral-tech-logo.png" alt="UAS Doctoral Tech" />
         <div>
           <strong>ArduPilot UAV Lab</strong>
-          <span>SYSTEMS ENGINEERING</span>
         </div>
       </div>
 
@@ -117,24 +114,7 @@ export function LabHeader({
         <small className={`project-save-state ${designSaved ? "saved" : "pending"}`} role="status">
           {designSaved ? "Snapshot saved" : "Changes not saved"}
         </small>
-        <small className="lab-mobile-stage">Stage {stageIndex + 1}/{workflowStages.length} · {activeStage.title}</small>
       </label>
-
-      <div className="lab-stage-title" aria-label={`Workflow stage ${stageIndex + 1} of ${workflowStages.length}: ${activeStage.title}`}>
-        <ol className="lab-stage-stepper">
-          {workflowStages.map((step, index) => (
-            <li
-              key={step.id}
-              className={index < stageIndex ? "complete" : index === stageIndex ? "active" : ""}
-              aria-current={index === stageIndex ? "step" : undefined}
-              title={step.title}
-            >
-              <span className="lab-stage-number" aria-hidden="true">{index < stageIndex ? <Check size={11} strokeWidth={3} /> : index + 1}</span>
-              <span className="lab-stage-label">{step.short}</span>
-            </li>
-          ))}
-        </ol>
-      </div>
 
       <div className="lab-header-actions">
         <div className="lab-history-actions" role="group" aria-label="Workspace history">
@@ -155,6 +135,28 @@ export function LabHeader({
         </button>
       </div>
     </header>
+  );
+}
+
+export function LabWorkflow({ stage }: { stage: WorkflowStage }) {
+  const stageIndex = workflowStages.findIndex((step) => step.id === stage);
+  return (
+    <nav className="lab-workflow" aria-label="Workflow">
+      <span className="lab-workflow-count">Step {stageIndex + 1} of {workflowStages.length}</span>
+      <ol className="lab-stage-stepper">
+        {workflowStages.map((step, index) => (
+          <li
+            key={step.id}
+            className={index < stageIndex ? "complete" : index === stageIndex ? "active" : ""}
+            aria-current={index === stageIndex ? "step" : undefined}
+            title={step.title}
+          >
+            <span className="lab-stage-number" aria-hidden="true">{index < stageIndex ? <Check size={12} strokeWidth={3} /> : index + 1}</span>
+            <span>{step.short}</span>
+          </li>
+        ))}
+      </ol>
+    </nav>
   );
 }
 
@@ -259,7 +261,7 @@ export function DomainReviewPanel({ domain, onShowAffected, onRunCheck, onAutoFi
     <div className="domain-review">
       <div className="domain-review-heading">
         <div>
-          <small>Domain review</small>
+          <small>Engineering review</small>
           <h2>{domain.label} check</h2>
         </div>
         <button type="button" onClick={onOpenTools} aria-controls="workspace-inspector">Inspect components</button>
@@ -318,9 +320,10 @@ export function DomainReviewPanel({ domain, onShowAffected, onRunCheck, onAutoFi
 }
 
 interface LabEvidenceProps {
-  domainLabel: string;
   designSaved: boolean;
   validationReady: boolean;
+  openChecks: number;
+  simulatorStatus: string;
   scenarioStatus: "passed" | "attention" | "pending";
   onSave: () => void;
   onOpenValidation: () => void;
@@ -328,41 +331,29 @@ interface LabEvidenceProps {
 }
 
 export function LabEvidence({
-  domainLabel,
   designSaved,
   validationReady,
+  openChecks,
+  simulatorStatus,
   scenarioStatus,
   onSave,
   onOpenValidation,
   onOpenSimulation
 }: LabEvidenceProps) {
   return (
-    <section className="lab-evidence" aria-label="Lab evidence">
-      <div className="lab-evidence-intro">
-        <strong>Lab evidence</strong>
-        <span>Your work and verification state stay together.</span>
-        <small>{designSaved ? "Workspace saved" : "Save to keep your changes"}</small>
-      </div>
-      <div className="lab-evidence-track" aria-hidden="true">
-        <span className="complete" />
-        <span className={validationReady ? "complete" : "active"} />
-        <span className={scenarioStatus === "passed" ? "complete" : scenarioStatus === "attention" ? "active" : ""} />
-      </div>
+    <section className="lab-evidence" aria-label="Workspace status">
       <div className="lab-evidence-items">
-        <button type="button" onClick={onSave}>
-          <span className="lab-evidence-index" aria-hidden="true">01</span>
-          <Boxes size={24} aria-hidden="true" />
-          <span><strong>Design snapshot</strong><small>{domainLabel}</small><em>{designSaved ? "Saved" : "Save current revision"}</em></span>
+        <button type="button" onClick={onSave} className={designSaved ? "complete" : undefined}>
+          <Save size={18} aria-hidden="true" />
+          <span><strong>Design snapshot</strong><small>{designSaved ? "Saved" : "Unsaved changes"}</small></span>
         </button>
         <button type="button" onClick={onOpenValidation} className={validationReady ? "complete" : "active"}>
-          <span className="lab-evidence-index" aria-hidden="true">02</span>
-          <FileCheck2 size={24} aria-hidden="true" />
-          <span><strong>Domain verification report</strong><small>Stage 4 · Integrate systems</small><em>{validationReady ? "Ready" : "Pending review"}</em></span>
+          <FileCheck2 size={18} aria-hidden="true" />
+          <span><strong>Verification</strong><small>{validationReady ? "Checks complete" : openChecks ? `${openChecks} ${openChecks === 1 ? "open check" : "open checks"}` : "Validation needs review"}</small></span>
         </button>
-        <button type="button" onClick={onOpenSimulation}>
-          <span className="lab-evidence-index" aria-hidden="true">03</span>
-          <Play size={24} aria-hidden="true" />
-          <span><strong>Offline scenario check</strong><small>Stage 6 · Run simulation</small><em>{scenarioStatus === "passed" ? "Checks passed" : scenarioStatus === "attention" ? "Needs attention" : "Not run"}</em></span>
+        <button type="button" onClick={onOpenSimulation} className={scenarioStatus === "passed" ? "complete" : scenarioStatus === "attention" ? "active" : undefined}>
+          <Play size={18} aria-hidden="true" />
+          <span><strong>Offline scenario check</strong><small>{simulatorStatus}</small><em>{scenarioStatus === "passed" ? "Checks passed" : scenarioStatus === "attention" ? "Needs attention" : "Not run"}</em></span>
         </button>
       </div>
     </section>

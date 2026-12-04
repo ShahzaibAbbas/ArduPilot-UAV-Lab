@@ -23,28 +23,36 @@ export const workbenchToolLabels: Record<WorkbenchTab, string> = {
   terminal: "Terminal"
 };
 
-const groups: Array<{ label: string; items: Array<{ id: WorkbenchTab; label: string; icon: LucideIcon }> }> = [
+interface WorkbenchTool {
+  id: WorkbenchTab;
+  icon: LucideIcon;
+  keywords: string;
+}
+
+const groups: Array<{ label: string; items: WorkbenchTool[] }> = [
   { label: "DESIGN", items: [
-    { id: "inspector", label: "Inspect", icon: Settings2 },
-    { id: "validation", label: "Validate", icon: ShieldCheck },
-    { id: "performance", label: "Performance", icon: Gauge },
-    { id: "bom", label: "BOM", icon: FileJson }
+    { id: "inspector", icon: Settings2, keywords: "component properties connection inspector" },
+    { id: "bom", icon: FileJson, keywords: "bill of materials parts list" }
+  ] },
+  { label: "VERIFY", items: [
+    { id: "validation", icon: ShieldCheck, keywords: "validation acceptance checks errors issues" },
+    { id: "performance", icon: Gauge, keywords: "weight mass power estimates" },
+    { id: "compare", icon: GitCompareArrows, keywords: "design revisions differences diff" }
   ] },
   { label: "SIMULATE & CONNECT", items: [
-    { id: "simulation", label: "SITL", icon: Play },
-    { id: "mission", label: "Mission", icon: MapPin },
-    { id: "survey", label: "Survey", icon: Grid3x3 },
-    { id: "telemetry", label: "Live", icon: Radio },
-    { id: "firmware", label: "Firmware", icon: CircuitBoard },
-    { id: "trace", label: "Trace", icon: ScanLine }
+    { id: "simulation", icon: Play, keywords: "simulation simulator software in the loop" },
+    { id: "mission", icon: MapPin, keywords: "plan route waypoints" },
+    { id: "survey", icon: Grid3x3, keywords: "mapping grid coverage" },
+    { id: "telemetry", icon: Radio, keywords: "telemetry MAVLink listener vehicles" },
+    { id: "trace", icon: ScanLine, keywords: "MAVLink packets messages" }
   ] },
   { label: "WORKSPACE", items: [
-    { id: "connections", label: "Ports & setup", icon: Cable },
-    { id: "files", label: "Workspace files", icon: FolderOpen },
-    { id: "params", label: "Params", icon: ScrollText },
-    { id: "compare", label: "Compare", icon: GitCompareArrows },
-    { id: "logs", label: "Logs", icon: Activity },
-    { id: "terminal", label: "Terminal", icon: Terminal }
+    { id: "connections", icon: Cable, keywords: "connections UDP TCP setup GCS" },
+    { id: "files", icon: FolderOpen, keywords: "projects saved designs library snapshots" },
+    { id: "params", icon: ScrollText, keywords: "ArduPilot parameters configuration export" },
+    { id: "firmware", icon: CircuitBoard, keywords: "build binary metadata" },
+    { id: "logs", icon: Activity, keywords: "log messages history diagnostics" },
+    { id: "terminal", icon: Terminal, keywords: "shell console commands" }
   ] }
 ];
 
@@ -68,8 +76,14 @@ export function WorkbenchNavigation({ activeTab, onSelect, onOpenLibrary, active
   const searchTerms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const filteredGroups = groups.map((group) => ({
     ...group,
-    items: group.items.filter(({ label }) => searchTerms.every((term) => `${group.label} ${label}`.toLowerCase().includes(term)))
+    items: group.items.filter(({ id, keywords }) => {
+      const searchableText = `${group.label} ${workbenchToolLabels[id]} ${keywords}`.toLowerCase();
+      return searchTerms.every((term) => searchableText.includes(term));
+    })
   })).filter((group) => group.items.length > 0);
+  const singleMatch = filteredGroups.length === 1 && filteredGroups[0].items.length === 1
+    ? filteredGroups[0].items[0]
+    : null;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -111,6 +125,12 @@ export function WorkbenchNavigation({ activeTab, onSelect, onOpenLibrary, active
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && singleMatch) {
+              event.preventDefault();
+              selectTool(singleMatch.id, mobile);
+            }
+          }}
           aria-label="Find a tool"
           placeholder="Find a tool"
           autoFocus={mobile}
@@ -123,8 +143,8 @@ export function WorkbenchNavigation({ activeTab, onSelect, onOpenLibrary, active
     </div>
     <nav aria-label="Workspace tools">{filteredGroups.map((group) => <section className="navigation-group" key={group.label}>
       <h2>{group.label}</h2>
-      {group.items.map(({ id, label, icon: Icon }) => <button key={id} type="button" title={label} aria-controls="workspace-inspector" aria-current={activeTab === id ? "page" : undefined} className={activeTab === id ? "active" : ""} onClick={() => selectTool(id, mobile)}>
-        <Icon size={16} aria-hidden="true" /><span>{label}</span>{id === "telemetry" && connected ? <i className="connection-dot" role="img" aria-label="Listener active" /> : null}
+      {group.items.map(({ id, icon: Icon }) => <button key={id} type="button" title={workbenchToolLabels[id]} aria-controls="workspace-inspector" aria-current={activeTab === id ? "page" : undefined} className={activeTab === id ? "active" : ""} onClick={() => selectTool(id, mobile)}>
+        <Icon size={16} aria-hidden="true" /><span>{workbenchToolLabels[id]}</span>{id === "telemetry" && connected ? <i className="connection-dot" role="img" aria-label="Listener active" /> : null}
       </button>)}
     </section>)}</nav>
     {filteredGroups.length === 0 ? <p className="navigation-empty" role="status">No tools match “{query.trim()}”. Clear the search to see all tools.</p> : null}
