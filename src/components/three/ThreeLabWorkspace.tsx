@@ -9,7 +9,7 @@ import { SceneToolbar } from "./SceneToolbar";
 import { ThreeScene } from "./ThreeScene";
 import { ThreeCanvasBoundary, ThreeCanvasUnavailable, ThreeContextMonitor } from "./ThreeCanvasBoundary";
 import type { SceneNode } from "./sceneTypes";
-import type { FlightDynamicsState } from "../../lib/three/flightDynamics";
+import { hasLiveFlightAttitude, type FlightDynamicsState } from "../../lib/three/flightDynamics";
 import { LayaAirBridge } from "../laya/LayaAirBridge";
 
 interface ThreeLabWorkspaceProps {
@@ -60,6 +60,7 @@ export function ThreeLabWorkspace({
     ? edges.filter((edge) => visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target))
     : edges;
   const hovered = visibleNodes.find((entry) => entry.node.id === hoveredNodeId);
+  const liveAttitude = hasLiveFlightAttitude(dynamics);
   const handleHover = useCallback((entry: SceneNode | null) => setHoveredNodeId(entry?.node.id ?? null), []);
   const handleContextLost = useCallback(() => setContextLost(true), []);
   const handleLayaUnavailable = useCallback((reason: string) => {
@@ -79,7 +80,7 @@ export function ThreeLabWorkspace({
       <div className="three-lab-heading">
         <div>
           <strong>3D vehicle workbench</strong>
-          <span data-testid="airframe-model-label">{model?.label ?? "Component workspace"} · {rendererMode === "laya" ? "LayaAir" : "Three.js fallback"} · {dynamics?.source === "telemetry" && !dynamics.stale ? "live flight dynamics" : "concept aero estimate"}</span>
+          <span data-testid="airframe-model-label">{model?.label ?? "Component workspace"} · {rendererMode === "laya" ? "LayaAir" : "Three.js fallback"} · {liveAttitude ? "live flight dynamics" : "concept aero estimate"}</span>
         </div>
         <label>
           Object
@@ -131,7 +132,7 @@ export function ThreeLabWorkspace({
         ) : (
           <ThreeCanvasBoundary key={rendererGeneration} onRetry={retryRenderer}>
             <Canvas
-              shadows
+              shadows="percentage"
               frameloop="demand"
               dpr={[1, 1.5]}
               camera={{ position: [8, 7, 9], fov: 48, near: 0.1, far: 120 }}
@@ -156,7 +157,7 @@ export function ThreeLabWorkspace({
           </ThreeCanvasBoundary>
         )}
 
-        {layaAvailable === false && rendererMode === "three" ? <div className="laya-air-fallback-note" role="status">{layaReason} Using the compatible Three.js renderer. Provide the official LayaAir 3.x browser library to enable it.</div> : null}
+        {layaAvailable === false && rendererMode === "three" ? <div className="laya-air-fallback-note" role="status">{layaReason}</div> : null}
 
         {nodes.length === 0 ? (
           <div className="three-canvas-empty" role="status">Add components in Design (2D) to populate the 3D workspace.</div>
@@ -180,18 +181,18 @@ export function ThreeLabWorkspace({
       </div>
 
       {dynamics ? (
-        <div className={`three-dynamics-hud ${dynamics.source === "telemetry" && !dynamics.stale ? "live" : "estimate"}`} role="status" aria-label="Flight dynamics">
+        <div className={`three-dynamics-hud ${liveAttitude ? "live" : "estimate"}`} role="status" aria-label="Flight dynamics">
           <div>
-            <strong>{dynamics.source === "telemetry" && !dynamics.stale ? "Live flight dynamics" : "Concept aero model"}</strong>
-            <span>{dynamics.stale ? "Telemetry stale; showing configured wind" : dynamics.source === "telemetry" ? "Telemetry attitude drives the whole assembly" : "Configure wind and gust values in Simulation"}</span>
+            <strong>{liveAttitude ? "Live flight dynamics" : "Concept aero model"}</strong>
+            <span>{liveAttitude ? "Telemetry attitude drives the whole assembly" : dynamics.stale ? "No recent attitude sample; showing configured wind" : "Configure wind and gust values in Simulation"}</span>
           </div>
           <dl>
-            <div><dt>Roll</dt><dd>{dynamics.rollDeg.toFixed(1)}°</dd></div>
-            <div><dt>Pitch</dt><dd>{dynamics.pitchDeg.toFixed(1)}°</dd></div>
-            <div><dt>Yaw</dt><dd>{dynamics.yawDeg.toFixed(1)}°</dd></div>
-            <div><dt>Airspeed</dt><dd>{dynamics.airspeedMps.toFixed(1)} m/s</dd></div>
-            <div><dt>Climb</dt><dd>{dynamics.climbMps.toFixed(1)} m/s</dd></div>
-            <div><dt>Throttle</dt><dd>{dynamics.throttlePercent.toFixed(0)}%</dd></div>
+            <div><dt>Roll</dt><dd>{liveAttitude ? `${dynamics.rollDeg.toFixed(1)}°` : "—"}</dd></div>
+            <div><dt>Pitch</dt><dd>{liveAttitude ? `${dynamics.pitchDeg.toFixed(1)}°` : "—"}</dd></div>
+            <div><dt>Yaw</dt><dd>{liveAttitude ? `${dynamics.yawDeg.toFixed(1)}°` : "—"}</dd></div>
+            <div><dt>Airspeed</dt><dd>{dynamics.hudAvailable ? `${dynamics.airspeedMps.toFixed(1)} m/s` : "—"}</dd></div>
+            <div><dt>Climb</dt><dd>{dynamics.hudAvailable ? `${dynamics.climbMps.toFixed(1)} m/s` : "—"}</dd></div>
+            <div><dt>Throttle</dt><dd>{dynamics.hudAvailable ? `${dynamics.throttlePercent.toFixed(0)}%` : "—"}</dd></div>
             <div><dt>Wind / gust</dt><dd>{dynamics.windSpeedMps.toFixed(1)} / {dynamics.windGustMps.toFixed(1)} m/s</dd></div>
           </dl>
         </div>

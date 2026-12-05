@@ -1,10 +1,12 @@
-import { Bounds, GizmoHelper, GizmoViewport, Grid, OrbitControls, useBounds } from "@react-three/drei";
-import { useThree } from "@react-three/fiber";
-import { useEffect, useRef, type ComponentRef, type RefObject } from "react";
+import { Bounds, GizmoHelper, GizmoViewport, OrbitControls, useBounds } from "@react-three/drei";
+import { useFrame, useThree } from "@react-three/fiber";
+import { useEffect, useLayoutEffect, useMemo, useRef, type ComponentRef, type RefObject } from "react";
+import { Euler, Quaternion, Vector3, type Group } from "three";
 import type { DesignEdge } from "../../domain/design";
-import { attitudeRotation, type FlightDynamicsState } from "../../lib/three/flightDynamics";
+import { attitudeRotation, flightAttitudeBlend, hasLiveFlightAttitude, type FlightDynamicsState } from "../../lib/three/flightDynamics";
 import { ComponentMesh } from "./ComponentMesh";
 import { ConnectionPath } from "./ConnectionPath";
+import { HangarEnvironment } from "./HangarEnvironment";
 import type { SceneNode } from "./sceneTypes";
 
 interface ThreeSceneProps {
@@ -69,39 +71,40 @@ export function ThreeScene({
   onHover
 }: ThreeSceneProps) {
   const controls = useRef<SceneControls>(null);
+  const assembly = useRef<Group>(null);
+  const invalidate = useThree((state) => state.invalidate);
   const transforms = new Map(sceneNodes.map((entry) => [entry.node.id, entry.transform]));
   const membership = JSON.stringify(sceneNodes.map((entry) => [entry.node.id, entry.node.data.properties.layout]));
-  const vehicleRotation: [number, number, number] = dynamics?.source === "telemetry" && !dynamics.stale
-    ? attitudeRotation(dynamics)
-    : [0, 0, 0];
+  const frame = sceneNodes.find((entry) => entry.node.data.componentType === "frame");
+  const center = frame?.transform.position;
+  const pivot = useMemo(() => center ? new Vector3(center.x, center.y, center.z) : null, [center]);
+  const live = hasLiveFlightAttitude(dynamics);
+  const animate = live && !reducedMotion;
+  const [pitch, yaw, roll] = live ? attitudeRotation(dynamics) : [0, 0, 0];
+  const target = useMemo(() => new Quaternion().setFromEuler(new Euler(pitch, yaw, roll, "YXZ")), [pitch, yaw, roll]);
+
+  useLayoutEffect(() => {
+    if (!animate) assembly.current?.quaternion.copy(target);
+    invalidate();
+  }, [animate, invalidate, target]);
+
+  useFrame((_, delta) => {
+    const current = assembly.current?.quaternion;
+    if (!animate || !current) return;
+    if (current.angleTo(target) <= 0.001) {
+      current.copy(target);
+    } else {
+      current.slerp(target, flightAttitudeBlend(delta));
+      invalidate();
+    }
+  });
+
   return (
     <>
-      <color attach="background" args={["#dfe6ed"]} />
-      <hemisphereLight args={["#ffffff", "#8494a9", 1.4]} />
-      <directionalLight castShadow position={[-5, 12, -7]} intensity={2.1} shadow-mapSize-width={2048} shadow-mapSize-height={2048}
-        shadow-camera-left={-18} shadow-camera-right={18} shadow-camera-top={18} shadow-camera-bottom={-18} shadow-normalBias={0.035} />
-      <directionalLight position={[7, 4, 5]} intensity={0.65} color="#c7e4ff" />
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.16, 0]} receiveShadow>
-        <planeGeometry args={[200, 200]} /><meshStandardMaterial color="#e2e8ee" roughness={0.92} />
-      </mesh>
-
-      <Grid
-        args={[80, 80]}
-        position={[0, -0.15, 0]}
-        cellSize={0.5}
-        cellThickness={0.55}
-        cellColor="#bdcbd7"
-        sectionSize={5}
-        sectionThickness={1}
-        sectionColor="#a5b6c6"
-        fadeDistance={24}
-        fadeStrength={1}
-        infiniteGrid
-      />
-
-      <Bounds clip observe margin={1.25} maxDuration={reducedMotion ? 0 : 0.35}>
+      <HangarEnvironment />
+      <Bounds clip observe margin={1.15} maxDuration={reducedMotion ? 0 : 0.35}>
         <FitScene token={fitToken} membership={membership} hasNodes={sceneNodes.length > 0} />
-        <group rotation={vehicleRotation}>
+        <group ref={assembly} pivot={pivot}>
           {showWires
             ? edges.map((edge) => {
                 const source = transforms.get(edge.source);

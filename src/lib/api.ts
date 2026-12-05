@@ -245,11 +245,13 @@ export interface TelemetryStatus {
       vzMps?: number;
     };
     attitude?: {
+      receivedAt?: string;
       rollDeg?: number;
       pitchDeg?: number;
       yawDeg?: number;
     };
     vfrHud?: {
+      receivedAt?: string;
       airspeedMps?: number;
       groundspeedMps?: number;
       headingDeg?: number;

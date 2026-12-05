@@ -18,6 +18,7 @@ export default defineConfig({
             id.includes("/three/") ||
             id.includes("\\three\\") ||
             id.includes("three-stdlib") ||
+            id.includes("@monogrid/gainmap-js") ||
             id.includes("troika-three") ||
             id.includes("meshline") ||
             id.includes("maath")

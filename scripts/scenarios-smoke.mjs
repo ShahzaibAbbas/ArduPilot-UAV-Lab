@@ -137,8 +137,30 @@ try {
   await openFixture(noBattery, "Missing energy data");
   await run.click();
   await expectCheck("Mission reserve", "CHECK", /Range is unavailable/);
+
+  const motorIds = new Set(starter.nodes.filter((node) => node.data.componentType === "motor").map((node) => node.id));
+  const noMotors = {
+    ...starter,
+    nodes: starter.nodes.filter((node) => !motorIds.has(node.id)),
+    edges: starter.edges.filter((edge) => !motorIds.has(edge.source) && !motorIds.has(edge.target))
+  };
+  await openFixture(noMotors, "No propulsion installed");
+  await scenario.selectOption("wind-gust");
+  await gust.fill("2");
+  await run.click();
+  await expectCheck("Wind envelope", "CHECK", /Speed is unavailable.*Add a propulsion motor/);
+
+  const insufficientLift = {
+    ...starter,
+    nodes: starter.nodes.map((node) => motorIds.has(node.id)
+      ? { ...node, data: { ...node.data, properties: { ...node.data.properties, thrustGrams: 50 } } }
+      : node)
+  };
+  await openFixture(insufficientLift, "Insufficient estimated lift");
+  await run.click();
+  await expectCheck("Mission reserve", "CHECK", /Range is unavailable.*Estimated thrust does not exceed vehicle weight/);
   assert.deepEqual(pageErrors, []);
-  console.log("Offline scenario smoke passed for all six scenarios, unavailable estimates, and stale evidence.");
+  console.log("Offline scenario smoke passed for all six scenarios, missing or insufficient propulsion, unavailable estimates, and stale evidence.");
 } finally {
   await browser.close();
 }

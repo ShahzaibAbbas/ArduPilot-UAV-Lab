@@ -1210,8 +1210,20 @@ function scenarioRunFor(
       : "No blocking design errors."
   }];
 
+  const hasMotor = nodes.some((node) => node.data.componentType === "motor");
+  let propulsionIssue = "";
+  if (!hasMotor) {
+    propulsionIssue = "Add a propulsion motor to the design.";
+  } else if (settings.vehicle !== "Rover") {
+    if (!(estimate.thrustToWeight > 0 && Number.isFinite(estimate.thrustToWeight))) {
+      propulsionIssue = "Check the vehicle mass and motor thrust inputs.";
+    } else if (settings.vehicle === "ArduCopter" && estimate.thrustToWeight <= 1) {
+      propulsionIssue = "Estimated thrust does not exceed vehicle weight.";
+    }
+  }
+
   const distance = finiteNumber(settings.missionDistanceKm, -1);
-  const rangeAvailable = estimate.rangeKm > 0 && Number.isFinite(estimate.rangeKm) && nodes.some((node) => node.data.componentType === "motor");
+  const rangeAvailable = estimate.rangeKm > 0 && Number.isFinite(estimate.rangeKm) && Number.isFinite(estimate.missionReservePercent);
   const reserveTarget = 20;
   if (distance < 0 || distance > 1000) {
     checks.push({ label: "Mission reserve", status: "check", detail: "Enter a mission distance between 0 and 1,000 km." });
@@ -1221,8 +1233,8 @@ function scenarioRunFor(
       status: scenario === "payload-endurance" ? "check" : "skip",
       detail: scenario === "payload-endurance" ? "Enter a positive mission distance for the endurance estimate." : "No mission distance configured."
     });
-  } else if (!rangeAvailable) {
-    checks.push({ label: "Mission reserve", status: "check", detail: "Range is unavailable. Check battery, propulsion and reserve inputs." });
+  } else if (propulsionIssue || !rangeAvailable) {
+    checks.push({ label: "Mission reserve", status: "check", detail: `Range is unavailable. ${propulsionIssue || "Check battery, propulsion and reserve inputs."}` });
   } else {
     checks.push({
       label: "Mission reserve",
@@ -1242,12 +1254,16 @@ function scenarioRunFor(
   } else if (gust > 0 && gust < wind) {
     checks.push({ label: "Wind envelope", status: "check", detail: `Gust speed (${gust} m/s) must reach or exceed steady wind (${wind} m/s).` });
   } else if (settings.vehicle !== "Rover" && Math.max(wind, gust) > 0) {
-    const limit = estimate.maxSpeedMps * 0.75;
-    checks.push({
-      label: "Wind envelope",
-      status: Math.max(wind, gust) <= limit ? "pass" : "check",
-      detail: `${wind} m/s steady wind and ${gust} m/s gust. The screening limit is ${limit.toFixed(1)} m/s (75% of estimated vehicle speed).`
-    });
+    if (propulsionIssue || !(estimate.maxSpeedMps > 0 && Number.isFinite(estimate.maxSpeedMps))) {
+      checks.push({ label: "Wind envelope", status: "check", detail: `Speed is unavailable. ${propulsionIssue || "Check the mass and propulsion inputs."}` });
+    } else {
+      const limit = estimate.maxSpeedMps * 0.75;
+      checks.push({
+        label: "Wind envelope",
+        status: Math.max(wind, gust) <= limit ? "pass" : "check",
+        detail: `${wind} m/s steady wind and ${gust} m/s gust. The screening limit is ${limit.toFixed(1)} m/s (75% of estimated vehicle speed).`
+      });
+    }
   }
 
   if (scenario === "low-battery") {
@@ -3280,23 +3296,35 @@ function App() {
   const gcsTargets = useMemo(() => targetDefaults(settings), [settings]);
   const buildGuide = useMemo(() => buildGuideFor(nodes, settings), [nodes, settings]);
   const flightDynamics = useMemo<FlightDynamicsState>(() => {
-    const vehicle = telemetryStatus?.vehicles[0];
-    const lastSeenMs = vehicle?.lastSeenAt ? Date.parse(vehicle.lastSeenAt) : Number.NaN;
-    const ageMs = Number.isFinite(lastSeenMs) ? Math.max(0, Date.now() - lastSeenMs) : undefined;
-    const stale = typeof ageMs === "number" ? ageMs > 5000 : true;
-    const live = Boolean(vehicle && !stale && telemetryStatus?.listener.active);
+    const now = Date.now();
+    const listener = telemetryStatus?.listener;
+    const listenerStartedAt = Date.parse(listener?.startedAt ?? "");
+    const vehicles = telemetryStatus?.vehicles ?? [];
+    const isRecent = (receivedAt?: string) => {
+      const timestamp = Date.parse(receivedAt ?? "");
+      return now - timestamp >= 0 && now - timestamp <= 5000 &&
+        (!Number.isFinite(listenerStartedAt) || timestamp >= listenerStartedAt);
+    };
+    const vehicle = listener?.active ? vehicles.find(({ attitude }) =>
+      isRecent(attitude?.receivedAt) && [attitude?.rollDeg, attitude?.pitchDeg, attitude?.yawDeg].every(Number.isFinite)
+    ) : undefined;
+    const attitude = vehicle?.attitude;
+    const hudSample = vehicle?.vfrHud;
+    const hud = isRecent(hudSample?.receivedAt) &&
+      [hudSample?.airspeedMps, hudSample?.climbMps, hudSample?.throttlePercent].every(Number.isFinite) ? hudSample : undefined;
     return normalizeFlightDynamics({
-      source: live ? "telemetry" : "concept",
-      connected: live,
-      stale: Boolean(vehicle) && !live,
-      ageMs,
-      rollDeg: live ? vehicle?.attitude?.rollDeg : 0,
-      pitchDeg: live ? vehicle?.attitude?.pitchDeg : 0,
-      yawDeg: live ? vehicle?.attitude?.yawDeg : 0,
-      airspeedMps: live ? vehicle?.vfrHud?.airspeedMps : 0,
-      groundspeedMps: live ? vehicle?.vfrHud?.groundspeedMps ?? vehicle?.gps?.groundSpeedMps : 0,
-      climbMps: live ? vehicle?.vfrHud?.climbMps : 0,
-      throttlePercent: live ? vehicle?.vfrHud?.throttlePercent : 0,
+      source: attitude ? "telemetry" : "concept",
+      connected: Boolean(attitude),
+      stale: vehicles.length > 0 && !attitude,
+      ageMs: attitude?.receivedAt ? now - Date.parse(attitude.receivedAt) : undefined,
+      rollDeg: attitude?.rollDeg,
+      pitchDeg: attitude?.pitchDeg,
+      yawDeg: attitude?.yawDeg,
+      hudAvailable: Boolean(hud),
+      airspeedMps: hud?.airspeedMps,
+      groundspeedMps: hud?.groundspeedMps,
+      climbMps: hud?.climbMps,
+      throttlePercent: hud?.throttlePercent,
       windSpeedMps: settings.windSpeedMps,
       windGustMps: settings.windGustMps
     });

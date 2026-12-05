@@ -9,7 +9,7 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, acc
 page.setDefaultTimeout(15000);
 const pageErrors = [];
 page.on("pageerror", (error) => pageErrors.push(error.message));
-let liveTelemetry = true;
+let telemetryMode = "live";
 let nextLibrarySaveGate;
 await page.addInitScript(() => { window.showSaveFilePicker = undefined; });
 // Save .saq also updates the server design library; keep test saves out of the user's library.
@@ -29,11 +29,13 @@ await page.route("**/api/designs**", async (route) => {
 });
 
 await page.route("**/api/telemetry", async (route) => {
+  const now = new Date().toISOString();
+  const expired = new Date(Date.now() - 10000).toISOString();
   await route.fulfill({ json: {
-    listener: { active: liveTelemetry, host: "127.0.0.1", port: 14552, packetCount: 5, byteCount: 90 },
-    vehicles: liveTelemetry ? [{ id: "1:1", sysid: 1, compid: 1, firstSeenAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(),
-      messageCount: 5, attitude: { rollDeg: 12, pitchDeg: -4, yawDeg: 37 },
-      vfrHud: { airspeedMps: 14.5, groundspeedMps: 12, climbMps: 1.2, throttlePercent: 43 } }] : []
+    listener: { active: true, host: "127.0.0.1", port: 14552, packetCount: 5, byteCount: 90 },
+    vehicles: [{ id: "1:1", sysid: 1, compid: 1, firstSeenAt: now, lastSeenAt: now,
+      messageCount: 5, attitude: { receivedAt: telemetryMode === "old-attitude" ? expired : now, rollDeg: 12, pitchDeg: -4, yawDeg: 37 },
+      vfrHud: { receivedAt: telemetryMode === "old-hud" ? expired : now, airspeedMps: 14.5, groundspeedMps: 12, climbMps: 1.2, throttlePercent: 43 } }]
   } });
 });
 
@@ -121,7 +123,10 @@ try {
   await dynamics.getByText("Live flight dynamics", { exact: true }).waitFor();
   await dynamics.getByText("12.0°", { exact: true }).waitFor();
   await dynamics.getByText("14.5 m/s", { exact: true }).waitFor();
-  liveTelemetry = false;
+  telemetryMode = "old-hud";
+  await dynamics.getByText("14.5 m/s", { exact: true }).waitFor({ state: "hidden", timeout: 7000 });
+  assert.equal(await dynamics.getByText("12.0°", { exact: true }).count(), 1);
+  telemetryMode = "old-attitude";
   await dynamics.getByText("Concept aero model", { exact: true }).waitFor({ timeout: 7000 });
   await page.getByRole("tab", { name: "2D Design", exact: true }).click();
 

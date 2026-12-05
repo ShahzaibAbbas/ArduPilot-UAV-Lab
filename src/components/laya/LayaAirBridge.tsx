@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { DesignNode } from "../../domain/design";
 import type { FlightDynamicsState } from "../../lib/three/flightDynamics";
-import { attitudeRotation } from "../../lib/three/flightDynamics";
+import { attitudeRotation, hasLiveFlightAttitude } from "../../lib/three/flightDynamics";
 import { geometryForComponent } from "../../lib/three/geometryFactory";
 import { resolveSceneNodes } from "../three/sceneLayout";
 
@@ -73,6 +73,10 @@ export function LayaAirBridge({ nodes, selectedNodeId, dynamics, onSelectNode, o
   const selectedNodeRef = useRef(selectedNodeId);
   selectedNodeRef.current = selectedNodeId;
   const resolvedNodes = useMemo(() => resolveSceneNodes(nodes), [nodes]);
+  const pivot = useMemo<[number, number, number]>(() => {
+    const center = resolvedNodes.find((entry) => entry.node.data.componentType === "frame")?.transform.position;
+    return center ? [center.x, center.y, center.z] : [0, 0, 0];
+  }, [resolvedNodes]);
   const manifest = useMemo(() => resolvedNodes.map((entry) => ({
     id: entry.node.id,
     componentType: entry.node.data.componentType,
@@ -128,7 +132,10 @@ export function LayaAirBridge({ nodes, selectedNodeId, dynamics, onSelectNode, o
       functionValue(scene, "addChild")?.call(scene, camera);
       const light = new DirectionLight();
       functionValue(scene, "addChild")?.call(scene, light);
-      const root = new Sprite3D("UAV Lab components");
+      const root = new Sprite3D("UAV Lab attitude pivot");
+      const assembly = new Sprite3D("UAV Lab components");
+      setTransform(assembly, runtime, [-pivot[0], -pivot[1], -pivot[2]], [0, 0, 0]);
+      functionValue(root, "addChild")?.call(root, assembly);
       functionValue(scene, "addChild")?.call(scene, root);
       addChild.call(stage, scene);
 
@@ -139,7 +146,7 @@ export function LayaAirBridge({ nodes, selectedNodeId, dynamics, onSelectNode, o
         const mesh = new MeshSprite3D(primitive);
         mesh.name = entry.node.data.label;
         setTransform(mesh, runtime, [entry.transform.position.x, entry.transform.position.y, entry.transform.position.z], [0, 0, 0]);
-        functionValue(root, "addChild")?.call(root, mesh);
+        functionValue(assembly, "addChild")?.call(assembly, mesh);
         const on = functionValue(mesh, "on");
         const event = record(runtime.Event)?.CLICK ?? "click";
         if (on) on.call(mesh, event, null, () => onSelectNode(entry.node.id));
@@ -165,20 +172,20 @@ export function LayaAirBridge({ nodes, selectedNodeId, dynamics, onSelectNode, o
       modelRootRef.current = null;
       runtimeRef.current = null;
     };
-  }, [manifest, onSelectNode, onUnavailable, resolvedNodes]);
+  }, [manifest, onSelectNode, onUnavailable, pivot, resolvedNodes]);
 
   useEffect(() => {
     const root = modelRootRef.current;
     const runtime = runtimeRef.current;
-    if (!root || !runtime || !dynamics || dynamics.source !== "telemetry" || dynamics.stale) return;
-    const rotation = attitudeRotation(dynamics);
-    setTransform(root, runtime, [0, 0, 0], rotation);
+    if (!root || !runtime) return;
+    const rotation: [number, number, number] = hasLiveFlightAttitude(dynamics) ? attitudeRotation(dynamics) : [0, 0, 0];
+    setTransform(root, runtime, pivot, rotation);
     const meshes = (root as RuntimeRecord & { __uavMeshes?: Map<string, RuntimeRecord> }).__uavMeshes;
     if (meshes && selectedNodeRef.current) {
       const selectedMesh = meshes.get(selectedNodeRef.current);
       if (selectedMesh) selectedMesh.__uavSelected = true;
     }
-  }, [dynamics]);
+  }, [dynamics, onSelectNode, onUnavailable, pivot]);
 
   return (
     <div ref={hostRef} className="laya-air-host" data-testid="laya-air-workspace" aria-label="LayaAir 3D renderer">

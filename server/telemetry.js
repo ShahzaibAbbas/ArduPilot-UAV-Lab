@@ -432,11 +432,17 @@ function updateVehicle(packet, remote) {
   }
 
   if (packet.msgid === 30 && payload.length >= 28) {
-    vehicle.attitude = {
-      rollDeg: ((readFloat(payload, 4) ?? 0) * 180) / Math.PI,
-      pitchDeg: ((readFloat(payload, 8) ?? 0) * 180) / Math.PI,
-      yawDeg: ((readFloat(payload, 12) ?? 0) * 180) / Math.PI
-    };
+    const roll = payload.readFloatLE(4);
+    const pitch = payload.readFloatLE(8);
+    const yaw = payload.readFloatLE(12);
+    if ([roll, pitch, yaw].every(Number.isFinite)) {
+      vehicle.attitude = {
+        receivedAt: vehicle.lastSeenAt,
+        rollDeg: roll * 180 / Math.PI,
+        pitchDeg: pitch * 180 / Math.PI,
+        yawDeg: yaw * 180 / Math.PI
+      };
+    }
   }
 
   if (packet.msgid === 33 && payload.length >= 28) {
@@ -456,6 +462,7 @@ function updateVehicle(packet, remote) {
 
   if (packet.msgid === 74 && payload.length >= 20) {
     vehicle.vfrHud = {
+      receivedAt: vehicle.lastSeenAt,
       airspeedMps: readFloat(payload, 0),
       groundspeedMps: readFloat(payload, 4),
       headingDeg: readInt16(payload, 16),

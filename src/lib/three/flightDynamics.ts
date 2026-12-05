@@ -8,6 +8,7 @@ export interface FlightDynamicsState {
   source: "telemetry" | "concept";
   connected: boolean;
   stale: boolean;
+  hudAvailable: boolean;
   ageMs?: number;
   rollDeg: number;
   pitchDeg: number;
@@ -31,16 +32,25 @@ export function degreesToRadians(value: number) {
   return finite(value) * Math.PI / 180;
 }
 
-/** Maps aircraft attitude into Three.js's x=pitch, y=yaw, z=roll axes. */
+export function hasLiveFlightAttitude(state: FlightDynamicsState | null | undefined): state is FlightDynamicsState & { source: "telemetry"; connected: true; stale: false } {
+  return state?.source === "telemetry" && state.connected && !state.stale;
+}
+
+/** MAVLink's forward/right/down axes map to scene −Z/+X/−Y. Compose as YXZ. */
 export function attitudeRotation(state: Pick<FlightDynamicsState, "rollDeg" | "pitchDeg" | "yawDeg">): [number, number, number] {
-  return [degreesToRadians(state.pitchDeg), degreesToRadians(state.yawDeg), degreesToRadians(state.rollDeg)];
+  return [degreesToRadians(state.pitchDeg), degreesToRadians(-state.yawDeg), degreesToRadians(-state.rollDeg)];
+}
+
+export function flightAttitudeBlend(deltaSeconds: number) {
+  // Demand rendering may resume after seconds of idle time. Keep that first step smooth.
+  return 1 - Math.exp(-12 * clamp(finite(deltaSeconds), 0, 0.05));
 }
 
 /** Returns a bounded visual speed so a bad packet cannot create a huge mesh. */
-export function aerodynamicFlowLength(state: Pick<FlightDynamicsState, "airspeedMps" | "groundspeedMps" | "windSpeedMps" | "windGustMps">) {
-  const vehicleSpeed = Math.max(finite(state.airspeedMps), finite(state.groundspeedMps));
-  const apparentWind = Math.max(finite(state.windSpeedMps), finite(state.windGustMps));
-  return clamp(0.65 + (vehicleSpeed + apparentWind) * 0.055, 0.65, 3.4);
+export function aerodynamicFlowLength(state: Pick<FlightDynamicsState, "airspeedMps" | "hudAvailable" | "windSpeedMps" | "windGustMps">) {
+  // Measured airspeed already describes movement relative to the surrounding air.
+  const flowSpeed = state.hudAvailable ? finite(state.airspeedMps) : Math.max(finite(state.windSpeedMps), finite(state.windGustMps));
+  return clamp(0.65 + flowSpeed * 0.055, 0.65, 3.4);
 }
 
 export function normalizeFlightDynamics(input: Partial<FlightDynamicsState> | null | undefined): FlightDynamicsState {
@@ -48,6 +58,7 @@ export function normalizeFlightDynamics(input: Partial<FlightDynamicsState> | nu
     source: input?.source === "telemetry" ? "telemetry" : "concept",
     connected: input?.connected === true,
     stale: input?.stale === true,
+    hudAvailable: input?.hudAvailable === true,
     ageMs: Number.isFinite(input?.ageMs) ? input?.ageMs : undefined,
     rollDeg: clamp(finite(input?.rollDeg), -180, 180),
     pitchDeg: clamp(finite(input?.pitchDeg), -90, 90),

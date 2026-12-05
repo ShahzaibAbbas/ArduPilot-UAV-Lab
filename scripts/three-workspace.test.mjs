@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { Euler, Quaternion, Vector3 } from "three";
 import ts from "typescript";
 
 // Exercise the real pure TypeScript modules with the existing compiler. This
@@ -33,7 +34,7 @@ const { defaultLabSettings } = loadTypeScript("domain/design.ts");
 const { automaticTransform, resolveSceneNodes } = loadTypeScript("components/three/sceneLayout.ts");
 const { geometryForComponent } = loadTypeScript("lib/three/geometryFactory.ts");
 const { airframeModelScale } = loadTypeScript("lib/three/airframeGeometry.ts");
-const { aerodynamicFlowLength, attitudeRotation, normalizeFlightDynamics } = loadTypeScript("lib/three/flightDynamics.ts");
+const { aerodynamicFlowLength, attitudeRotation, flightAttitudeBlend, hasLiveFlightAttitude, normalizeFlightDynamics } = loadTypeScript("lib/three/flightDynamics.ts");
 const { airframeOptions } = loadTypeScript("domain/airframes.ts");
 
 test("airframe dimension edits preserve defaults and scale the corresponding 3D axis", () => {
@@ -143,10 +144,33 @@ test("every component has procedural geometry even when no specialized model exi
   assert.equal(geometryForComponent("custom-future-component").kind, "box");
 });
 
-test("flight dynamics are mapped to the 3D pose and bounded aero flow", () => {
+test("MAVLink roll banks right, pitch lifts the nose, and yaw turns right in the 3D scene", () => {
+  const attitude = (sample) => new Quaternion().setFromEuler(new Euler(...attitudeRotation(normalizeFlightDynamics(sample)), "YXZ"));
+  const forward = new Vector3(0, 0, -1);
+  const rightWing = new Vector3(1, 0, 0);
+  assert.ok(rightWing.clone().applyQuaternion(attitude({ rollDeg: 20 })).y < 0);
+  assert.ok(forward.clone().applyQuaternion(attitude({ pitchDeg: 20 })).y > 0);
+  assert.ok(forward.clone().applyQuaternion(attitude({ yawDeg: 20 })).x > 0);
+  assert.ok(forward.clone().applyQuaternion(attitude({ rollDeg: 45, pitchDeg: 20, yawDeg: 70 }))
+    .distanceTo(forward.clone().applyQuaternion(attitude({ pitchDeg: 20, yawDeg: 70 }))) < 1e-10);
+});
+
+test("attitude interpolation crosses the heading wrap and resumes smoothly after idle", () => {
+  const heading = (yawDeg) => new Quaternion().setFromEuler(new Euler(...attitudeRotation(normalizeFlightDynamics({ yawDeg })), "YXZ"));
+  const from = heading(179);
+  const to = heading(-179);
+  const afterFrame = from.clone().slerp(to, flightAttitudeBlend(1 / 60));
+  assert.ok(from.angleTo(afterFrame) < Math.PI / 90);
+  assert.ok(afterFrame.angleTo(to) < from.angleTo(to));
+  assert.equal(flightAttitudeBlend(2), flightAttitudeBlend(0.05));
+  assert.ok(Math.abs(flightAttitudeBlend(1 / 30) - (1 - (1 - flightAttitudeBlend(1 / 60)) ** 2)) < 1e-12);
+});
+
+test("only connected and current attitude drives the preview, and airspeed is not counted twice", () => {
   const live = normalizeFlightDynamics({
     source: "telemetry",
     connected: true,
+    hudAvailable: true,
     rollDeg: 18,
     pitchDeg: -6,
     yawDeg: 42,
@@ -154,9 +178,14 @@ test("flight dynamics are mapped to the 3D pose and bounded aero flow", () => {
     windSpeedMps: 8,
     windGustMps: 14
   });
-  assert.deepEqual(attitudeRotation(live).map((value) => Number(value.toFixed(6))), [Number((-6 * Math.PI / 180).toFixed(6)), Number((42 * Math.PI / 180).toFixed(6)), Number((18 * Math.PI / 180).toFixed(6))]);
-  assert.ok(aerodynamicFlowLength(live) > 0.65);
-  assert.ok(aerodynamicFlowLength({ ...live, airspeedMps: 10_000, windGustMps: 10_000 }) <= 3.4);
+  assert.equal(hasLiveFlightAttitude(live), true);
+  assert.equal(hasLiveFlightAttitude({ ...live, stale: true }), false);
+  assert.equal(hasLiveFlightAttitude({ ...live, connected: false }), false);
+  assert.equal(hasLiveFlightAttitude({ ...live, source: "concept" }), false);
+  assert.equal(aerodynamicFlowLength(live), aerodynamicFlowLength({ ...live, windGustMps: 80 }));
+  assert.equal(aerodynamicFlowLength({ ...live, hudAvailable: false }), 0.65 + 14 * 0.055);
+  assert.equal(aerodynamicFlowLength({ ...live, airspeedMps: 0 }), 0.65);
+  assert.equal(aerodynamicFlowLength({ ...live, airspeedMps: 10_000 }), 3.4);
   const corrupt = normalizeFlightDynamics({ source: "telemetry", rollDeg: Infinity, pitchDeg: -Infinity, airspeedMps: "bad" });
   assert.deepEqual([corrupt.rollDeg, corrupt.pitchDeg, corrupt.airspeedMps], [0, 0, 0]);
 });

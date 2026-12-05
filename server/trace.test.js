@@ -406,7 +406,9 @@ test("decodes VFR_HUD according to MAVLink wire layout and retains unknown frame
     payload.writeUInt16LE(63, 18);
     send(mavlinkFrame({ messageId: 74, crcExtra: 20, payload }));
     await waitFor(() => Boolean(telemetryStatus().vehicles[0].vfrHud));
-    assert.deepEqual(telemetryStatus().vehicles[0].vfrHud, {
+    const { receivedAt, ...hud } = telemetryStatus().vehicles[0].vfrHud;
+    assert.ok(Number.isFinite(Date.parse(receivedAt)));
+    assert.deepEqual(hud, {
       airspeedMps: 12.5, groundspeedMps: 10.25, altM: 123.75, climbMps: -2.5, headingDeg: 278, throttlePercent: 63
     });
     const before = telemetryStatus().listener.packetCount;
@@ -414,6 +416,24 @@ test("decodes VFR_HUD according to MAVLink wire layout and retains unknown frame
     await waitFor(() => telemetryStatus().listener.packetCount > before);
     assert.equal(telemetryTrace().events.at(-1).checksumStatus, "unknown");
     assert.equal(telemetryStatus().vehicles.length, 1);
+  });
+});
+
+test("only a valid attitude message refreshes the attitude sample timestamp", async () => {
+  await withTelemetryPeer(async ({ send }) => {
+    assert.equal(telemetryStatus().vehicles[0].attitude, undefined);
+    const payload = Buffer.alloc(28);
+    payload.writeFloatLE(0.25, 4);
+    send(mavlinkFrame({ messageId: 30, crcExtra: 39, payload: payload.subarray(0, 8) }));
+    await waitFor(() => telemetryStatus().vehicles[0].messageCount === 2);
+    const { attitude, lastSeenAt } = telemetryStatus().vehicles[0];
+    assert.deepEqual(attitude, { receivedAt: lastSeenAt, rollDeg: 45 / Math.PI, pitchDeg: 0, yawDeg: 0 });
+
+    send(mavlinkFrame());
+    payload.writeFloatLE(Number.NaN, 4);
+    send(mavlinkFrame({ messageId: 30, crcExtra: 39, payload }));
+    await waitFor(() => telemetryStatus().vehicles[0].messageCount === 4);
+    assert.deepEqual(telemetryStatus().vehicles[0].attitude, attitude);
   });
 });
 
