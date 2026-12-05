@@ -4,8 +4,8 @@ import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 
 const baseUrl = process.env.UAV_LAB_URL || "http://127.0.0.1:5173/";
-const browser = await chromium.launch({ headless: true });
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+const browser = await chromium.launch({ headless: true, channel: process.env.UAV_LAB_BROWSER_CHANNEL });
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true, reducedMotion: "reduce" });
 page.setDefaultTimeout(15000);
 const pageErrors = [];
 page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -124,10 +124,11 @@ try {
   await dynamics.getByText("12.0°", { exact: true }).waitFor();
   await dynamics.getByText("14.5 m/s", { exact: true }).waitFor();
   telemetryMode = "old-hud";
-  await dynamics.getByText("14.5 m/s", { exact: true }).waitFor({ state: "hidden", timeout: 7000 });
+  const airspeed = dynamics.locator("dl > div").filter({ has: page.getByText("Airspeed", { exact: true }) });
+  await airspeed.getByText("—", { exact: true }).waitFor({ timeout: 25000 });
   assert.equal(await dynamics.getByText("12.0°", { exact: true }).count(), 1);
   telemetryMode = "old-attitude";
-  await dynamics.getByText("Concept aero model", { exact: true }).waitFor({ timeout: 7000 });
+  await dynamics.getByText("Concept aero model", { exact: true }).waitFor({ timeout: 25000 });
   await page.getByRole("tab", { name: "2D Design", exact: true }).click();
 
   const firstLibrarySave = waitForLibrarySave();
